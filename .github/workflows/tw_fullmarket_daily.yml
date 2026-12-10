@@ -1,0 +1,67 @@
+name: 台股全市場每日分析
+
+on:
+  schedule:
+    # 台灣時間週二～週六 02:00 主排程（分析前一個交易日；避開日報 18:00、美股自動跑 07:30 與白天手動使用）
+    - cron: '0 18 * * 1-5'
+    # 備援：台灣時間 04:30、06:30（上一次中斷或超時就接著跑；已寄出就直接結束）
+    - cron: '30 20 * * 1-5'
+    - cron: '30 22 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '強制執行（不檢查交易日、已寄出也重寄）'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write   # 把進度檔 commit 回 repo，下一次排程才能接續
+
+concurrency:
+  group: tw-fullmarket
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: 分析＋寄信
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          MAX_MINUTES: '320'
+          FINMIND_PER_HOUR: '5400'
+        run: |
+          python tw_fullmarket_daily.py ${{ github.event.inputs.force == 'true' && '--force' || '' }}
+
+      - name: 存進度（就算上一步失敗也存）
+        if: always()
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A state
+          git diff --cached --quiet || git commit -m "state $(date -u +%F_%H%M)"
+          git push || (git pull --rebase && git push)
+
+      - name: 結果檔（Actions 頁面可下載，保留 14 天）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tw-fullmarket-${{ github.run_id }}
+          path: |
+            out/
+            state/
+          if-no-files-found: ignore
+          retention-days: 14
