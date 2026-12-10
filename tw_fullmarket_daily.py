@@ -1,0 +1,323 @@
+# -*- coding: utf-8 -*-
+"""台股全市場每日自動分析（GitHub Actions 用）
+
+流程：
+  1. 判斷今天是不是交易日、FinMind 今天的收盤資料到了沒（看加權指數最新日期）
+  2. 上市＋上櫃全部股票分批分析（每批 150 檔存一次進度到 state/）
+     FinMind 每小時額度：限速每小時 5,400 次（留 600 次給日報／手動用 App）；萬一撞到上限就暫停、每 60 秒重試
+  3. 時間快用完（預設 320 分鐘）就存檔結束，下一次排程接著跑
+  4. 全部跑完 → 🔥B方案建議持股、本月建議組合（主力20）、大盤溫度計 → 寄 Email（摘要＋Excel＋進度檔）
+
+本機測試：
+  FINMIND_TOKEN=xxx python tw_fullmarket_daily.py --force --no-mail
+"""
+import argparse
+import datetime as dt
+import glob
+import os
+import smtplib
+import sys
+import threading
+import time
+from email.message import EmailMessage
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+
+import stock_analyzer_poc as U
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATE = os.path.join(HERE, 'state')
+TPE = ZoneInfo('Asia/Taipei')
+
+
+class TimeBudget(BaseException):
+    """時間用完：BaseException 才不會被 full_market_analyze 內的 except Exception 吃掉"""
+
+
+def log(*a):
+    print(dt.datetime.now(TPE).strftime('%H:%M:%S'), *a, flush=True)
+
+
+# ── FinMind 限速＋額度用完自動等待 ──────────────────────────────────
+_orig_api_get = U.api_get
+_lock = threading.Lock()
+_last = [0.0]
+STATS = dict(calls=0, waits=0)
+
+
+def install_throttle(per_hour, max_wait_min=70):
+    gap = 3600.0 / max(per_hour, 1)
+
+    def api_get(params, token, timeout=30):
+        waited = 0.0
+        while True:
+            with _lock:
+                w = _last[0] + gap - time.time()
+                if w > 0:
+                    time.sleep(w)
+                _last[0] = time.time()
+            STATS['calls'] += 1
+            try:
+                return _orig_api_get(params, token, timeout)
+            except U.FinMindQuotaError:
+                if waited >= max_wait_min * 60:
+                    raise
+                if STATS['waits'] % 10 == 0:
+                    log(f'⏳ FinMind 額度用完，等待重試（已等 {waited / 60:.0f} 分）')
+                STATS['waits'] += 1
+                time.sleep(60)
+                waited += 60
+    U.api_get = api_get   # 模組內所有 fetch_* 都透過這個名字呼叫
+
+
+def paths(d):
+    return (os.path.join(STATE, f'progress_{d}.json.gz'), os.path.join(STATE, f'done_{d}.json.gz'),
+            os.path.join(STATE, f'mailed_{d}.txt'))
+
+
+def cleanup(keep_days=10):
+    cut = dt.date.today() - dt.timedelta(days=keep_days)
+    for f in glob.glob(os.path.join(STATE, '*_20*')):
+        try:
+            if dt.date.fromisoformat(os.path.basename(f).split('_')[1][:10]) < cut:
+                os.remove(f)
+        except Exception:  # noqa
+            pass
+
+
+def check_day_info(d):
+    """B方案檢查日：每月 11 日、26 日（遇假日順延到之後第一個交易日；這裡用平日近似）"""
+    prev = d - dt.timedelta(days=1)
+    while prev.weekday() >= 5:
+        prev -= dt.timedelta(days=1)
+    for k in (11, 26):
+        t = d.replace(day=k)
+        if prev < t <= d:
+            return True, f'今天是檢查日（{k} 日）：只留命中≥8 前5檔，其他賣掉（仍標 🚀進攻 的續抱）'
+    nxt = [d.replace(day=k) for k in (11, 26) if d.replace(day=k) > d]
+    if not nxt:
+        nm = (d.replace(day=28) + dt.timedelta(days=4)).replace(day=11)
+        nxt = [nm]
+    return False, f'非檢查日（下次 {nxt[0]:%m/%d}）：只補空位、不賣（停損照常：跌超過 {U.HOT_STOP}% 且沒標 🚀 就賣）'
+
+
+def analyze(token, d, max_min, chunk, K):
+    prog, done_f, _ = paths(d)
+    stocks = [str(x) for x in K['TWSE_LIST'] + K['TPEX_LIST']]
+    resume = None
+    if os.path.exists(prog):
+        with open(prog, 'rb') as fh:
+            resume = U.fm_ckpt_load(fh)
+        log(f"♻️ 接續：已分析 {len(resume.get('done') or [])}/{len(stocks)} 檔")
+    log(f'上市＋上櫃 {len(stocks)} 檔，開始分析')
+    t0 = time.time()
+
+    def on_batch(state, k, nb):
+        with open(prog, 'wb') as fh:
+            fh.write(U.fm_ckpt_bytes(state))
+        el = (time.time() - t0) / 60
+        log(f'第 {k}/{nb} 批完成，已分析 {len(state["done"])} 檔，候選 {len(state["cand_ids"])}，API {STATS["calls"]} 次，耗時 {el:.0f} 分')
+        if el > max_min and k < nb:
+            raise TimeBudget()
+
+    ex_flags = dict(rev=True, pxyoy=True, inst=True, pe=True)   # 與 App 全市場分批相同
+    cands, pool = U.full_market_analyze(stocks, token, 180, False, ex_flags, U.VP_DEFAULTS, 0.0, K, chunk,
+                                        log=lambda m: None, resume=resume, on_batch=on_batch)
+    lc = [dict(stockId=r['stockId'], name=r.get('name'), total=r.get('total'), row=r.get('row') or {}, lite=True) for r in cands]
+    final = dict(v=1, date=d, stocks=stocks, done=stocks, cand_ids=[str(r['stockId']) for r in cands], pool=pool + lc, diag={})
+    with open(done_f, 'wb') as fh:
+        fh.write(U.fm_ckpt_bytes(final))
+    if os.path.exists(prog):
+        os.remove(prog)
+    log(f'✅ 全市場完成：{len(pool) + len(cands)} 檔，候選 {len(cands)} 檔，API {STATS["calls"]} 次')
+    return cands, pool
+
+
+def safe(fn, default=None, tag=''):
+    try:
+        return fn()
+    except Exception as ex:  # noqa
+        log(f'⚠️ {tag} 失敗：{ex}')
+        ERRS.append(f'{tag}：{str(ex)[:120]}')
+        return default
+
+
+ERRS = []
+SHOW = ['精選', 'S+W命中數', '全天候', '🎯高勝率', '⚠️高回撤', '類股', '股票', '名稱', '股價', '多方力道', '組合型態']
+
+
+def build_report(cands, pool, K, token, d):
+    R = dict(d=d, n_all=len(pool) + len(cands), n_cand=len(cands))
+    df = safe(lambda: U.summary_frame(cands, dict(rev=True, pxyoy=True, inst=True, pe=True), K, None), pd.DataFrame(), '摘要表')
+    ml = safe(lambda: U.market_panel_lines(pool + cands, K)[0], [], '大盤溫度計')
+    R['market'] = [str(x).replace('**', '') for x in ml]
+    hp = ha = None
+    if df is not None and len(df):
+        hp, ha = safe(lambda: U.hot_picks(df), (None, None), '🔥B方案')
+        if ha is not None and len(ha):
+            ex = safe(lambda: U.eps_loss_ids(list(ha['股票'].astype(str))[:12], token, {}), set(), 'EPS／現金流排除')
+            if ex:
+                hp, ha = U.hot_picks(df, excl=ex)
+                R['excl'] = '、'.join(sorted(ex))
+    r5 = safe(lambda: U.taiex_r5(token, {}), None, '加權指數5日')
+    R['nobuy'] = r5 is not None and r5 <= -U.HOT_MKT_DROP
+    R['r5'] = r5
+    n = len(hp) if hp is not None else 0
+    w = U.hot_weight(n, False)
+    R['hot_n'], R['hot_w'], R['hot_all'] = n, w, (len(ha) if ha is not None else 0)
+    R['hot'] = hp[[c for c in SHOW if c in hp.columns]] if n else pd.DataFrame()
+    pm = safe(lambda: U.monthly_picks(df)[0], None, '本月建議組合') if df is not None and len(df) else None
+    R['main20'] = pm[[c for c in SHOW if c in pm.columns]] if pm is not None and len(pm) else pd.DataFrame()
+    R['cands'] = df[[c for c in SHOW if c in df.columns]] if df is not None and len(df) else pd.DataFrame()
+    R['chk'], R['chk_txt'] = check_day_info(dt.date.fromisoformat(d))
+    if n:
+        names = '、'.join(f"{r['股票']} {r['名稱']}（命中{U._hitn(r.get('S+W命中數'))}）" for _, r in hp.iterrows())
+        R['head'] = f'🔥 {n} 檔，每檔 {w:g}%，現金 {100 - n * w:.0f}%'
+        R['hot_txt'] = names
+    else:
+        R['head'] = f'🔥 沒有命中≥{U.HOT_MIN} → 空位持現金'
+        R['hot_txt'] = ''
+    if R['nobuy']:
+        R['head'] += '｜⛔ 大盤5日急跌，今天不買新股'
+    return R
+
+
+def html_report(R):
+    css = ('<style>body{font-family:-apple-system,"Noto Sans TC",sans-serif;font-size:14px}'
+           'table{border-collapse:collapse;margin:6px 0 14px}td,th{border:1px solid #ccc;padding:3px 8px;font-size:13px}'
+           'th{background:#f3f3f3}h3{margin:16px 0 4px}</style>')
+    tb = lambda df: df.to_html(index=False, border=0, na_rep='', float_format=lambda x: f'{x:,.2f}') if df is not None and len(df) else '<p>（無）</p>'
+    r5 = f"加權指數近5日 {R['r5']:+.1f}%" if R.get('r5') is not None else '加權指數5日：抓取失敗'
+    s = css + f"<h2>{R['head']}</h2>"
+    if R['hot_txt']:
+        s += f"<p><b>{R['hot_txt']}</b>" + (f"（命中≥{U.HOT_MIN} 共 {R['hot_all']} 檔，取前 {U.HOT_N}）" if R['hot_all'] > U.HOT_N else '') + '</p>'
+    s += f"<p>{R['chk_txt']}<br>{r5}" + (f"（跌超過 {U.HOT_MKT_DROP}%：今天不買新股，續抱／賣出照常）" if R['nobuy'] else '') + '</p>'
+    if R.get('excl'):
+        s += f"<p>⛔ 已排除（最新季虧損或連2季營業現金流為負）：{R['excl']}</p>"
+    s += '<h3>🔥 建議持股（B方案）</h3>' + tb(R['hot'])
+    s += '<h3>大盤溫度計</h3><p>' + '<br>'.join(R['market']) + '</p>'
+    s += '<h3>📦 本月建議組合（主力）</h3>' + tb(R['main20'])
+    if ERRS:
+        s += '<p style="color:#c00">部分項目失敗：' + '；'.join(ERRS) + '</p>'
+    s += (f"<p style='color:#888'>全市場分析 {R['n_all']:,} 檔、候選 {R['n_cand']} 檔。換股／停損要看你的持股：把附件「完整進度檔」.json.gz 上傳到 App"
+          "「🌐 全市場分批自動跑 → 📁 從進度檔接續／合併」→ 開始（只重跑候選股），再按「🔄 B方案換股檢查」。</p>")
+    return s
+
+
+def send_mail(R, files):
+    user, pw = os.environ.get('GMAIL_USER', ''), os.environ.get('GMAIL_APP_PASSWORD', '')
+    to = [x.strip() for x in os.environ.get('MAIL_TO', user).split(',') if x.strip()]
+    if not (user and pw and to):
+        log('❌ 沒設定 GMAIL_USER／GMAIL_APP_PASSWORD／MAIL_TO，不寄信')
+        return False
+    m = EmailMessage()
+    m['Subject'] = f"台股全市場 {R['d']}｜{R['head']}"
+    m['From'], m['To'] = user, ', '.join(to)
+    m.set_content('請用支援 HTML 的信箱閱讀')
+    if R.get('partial'):
+        m.add_alternative(f"<h3>{R['head']}</h3><p>附件是目前的進度檔。下一次排程會自動接續；如果想先看結果，"
+                          "上傳到 App「🌐 全市場分批自動跑 → 📁 從進度檔接續／合併」→ 開始，App 會從斷點接著跑完。</p>", subtype='html')
+    else:
+        m.add_alternative(html_report(R), subtype='html')
+    for name, data, mt in files:
+        m.add_attachment(data, maintype=mt[0], subtype=mt[1], filename=name)
+    with smtplib.SMTP_SSL('smtp.gmail.com', 465, timeout=60) as s:
+        s.login(user, pw)
+        s.send_message(m)
+    log('📧 已寄出 →', ', '.join(to))
+    return True
+
+
+def mail_partial(d, prog, reason):
+    """沒跑完（超時／出錯）也把目前的進度檔寄出：上傳到 App 可以手動接著跑"""
+    if not os.path.exists(prog):
+        return
+    with open(prog, 'rb') as fh:
+        b = fh.read()
+    try:
+        n = len(U.fm_ckpt_load(b).get('done') or [])
+    except Exception:  # noqa
+        n = 0
+    R = dict(d=d, head=f'⏸️ 未完成（{reason}，已分析 {n} 檔）', partial=True)
+    try:
+        send_mail(R, [(f'全市場進度_上市＋上櫃_{d.replace("-", "")}_{n}檔_未完成.json.gz', b, ('application', 'gzip'))])
+    except Exception as ex:  # noqa
+        log('寄送未完成進度失敗', ex)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--force', action='store_true', help='不檢查交易日／資料是否更新、已寄出也重寄')
+    ap.add_argument('--no-mail', action='store_true')
+    ap.add_argument('--max-minutes', type=float, default=float(os.environ.get('MAX_MINUTES', 320)))
+    ap.add_argument('--chunk', type=int, default=U.FULL_CHUNK)
+    ap.add_argument('--per-hour', type=int, default=int(os.environ.get('FINMIND_PER_HOUR', 5400)))
+    a = ap.parse_args(argv)
+    token = os.environ.get('FINMIND_TOKEN', '').strip()
+    if not token:
+        log('❌ 沒有 FINMIND_TOKEN')
+        return 1
+    os.makedirs(STATE, exist_ok=True)
+    cleanup()
+    install_throttle(a.per_hour)
+    now = dt.datetime.now(TPE)
+    sess = (now - dt.timedelta(hours=12)).date()   # 台灣 12:00 以前執行都算前一個交易日（02:00～06:30 的排程分析前一天收盤）
+    d = str(sess)
+    if not a.force and sess.weekday() >= 5:
+        log('週末，不跑')
+        return 0
+    prog, done_f, mailed = paths(d)
+    if os.path.exists(mailed) and not a.force:
+        log('今天已完成並寄出，不重跑')
+        return 0
+    if not a.force:
+        last = safe(lambda: str(U.fetch_price('TAIEX', token, 15)[-1]['date'])[:10], '', '加權指數日期')
+        if last < d:
+            hrs = (now - dt.datetime.combine(sess, dt.time(13, 30), tzinfo=TPE)).total_seconds() / 3600
+            log(f'FinMind 最新加權指數 {last or "?"}，' + ('今天應是休市日，不跑' if hrs >= 10 else '今天資料還沒到，等下一次排程'))
+            return 0
+    K = U.CONSTANTS()
+    if os.path.exists(done_f):
+        log('今天已分析完成，重跑候選股產生報告')
+        with open(done_f, 'rb') as fh:
+            st_ = U.fm_ckpt_load(fh)
+        cid = [str(x) for x in st_.get('cand_ids') or []]
+        pool = [p for p in st_.get('pool') or [] if str(p.get('stockId')) not in set(cid)]
+        cands, pool2 = U.full_market_analyze(cid, token, 180, False, dict(rev=True, pxyoy=True, inst=True, pe=True),
+                                             U.VP_DEFAULTS, 0.0, K, U.FULL_CHUNK, log=lambda m: None)
+        pool += pool2
+    else:
+        try:
+            cands, pool = analyze(token, d, a.max_minutes, a.chunk, K)
+        except Exception as ex:  # noqa
+            log('❌ 分析中斷', ex)
+            if not a.no_mail:
+                mail_partial(d, prog, f'出錯：{str(ex)[:60]}')
+            raise
+        except TimeBudget:
+            if not a.no_mail:
+                mail_partial(d, prog, '時間用完，下次排程接續')
+            log(f'⏸️ 時間用完（>{a.max_minutes:.0f} 分），進度已存，下次排程接續')
+            return 0
+    R = build_report(cands, pool, K, token, d)
+    log(R['head'], '｜', R['chk_txt'])
+    xls = U.sheets_to_xlsx([('🔥B方案', R['hot']), ('本月建議主力', R['main20']), ('候選股', R['cands'])])
+    with open(done_f, 'rb') as fh:
+        ck = fh.read()
+    files = [(f'台股全市場_{d}.xlsx', xls, ('application', 'vnd.openxmlformats-officedocument.spreadsheetml.sheet')),
+             (f'全市場進度_上市＋上櫃_{d.replace("-", "")}_{R["n_all"]}檔_完整.json.gz', ck, ('application', 'gzip'))]
+    os.makedirs(os.path.join(HERE, 'out'), exist_ok=True)
+    for n, b, _ in files:
+        with open(os.path.join(HERE, 'out', n), 'wb') as fh:
+            fh.write(b)
+    if a.no_mail:
+        return 0
+    if send_mail(R, files):
+        with open(mailed, 'w') as fh:
+            fh.write(now.isoformat())
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
