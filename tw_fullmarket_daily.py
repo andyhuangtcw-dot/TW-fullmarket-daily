@@ -15,6 +15,7 @@ import argparse
 import datetime as dt
 import glob
 import os
+import re
 import smtplib
 import sys
 import threading
@@ -72,14 +73,19 @@ def install_throttle(per_hour, max_wait_min=70):
 
 
 def paths(d):
-    return (os.path.join(STATE, f'progress_{d}.json.gz'), os.path.join(STATE, f'done_{d}.json.gz'),
-            os.path.join(STATE, f'mailed_{d}.txt'))
+    # 檔名加市場前綴：台股、美股放在同一個 repo 也不會互相覆蓋
+    return (os.path.join(STATE, f'tw_progress_{d}.json.gz'), os.path.join(STATE, f'tw_done_{d}.json.gz'),
+            os.path.join(STATE, f'tw_mailed_{d}.txt'))
 
 
 def cleanup(keep_days=10):
     cut = dt.date.today() - dt.timedelta(days=keep_days)
     for f in glob.glob(os.path.join(STATE, '*_20*')):
         try:
+            m = re.search(r'(20\d\d-\d\d-\d\d)', os.path.basename(f))
+            if m and dt.date.fromisoformat(m.group(1)) < cut:
+                os.remove(f)
+            continue
             if dt.date.fromisoformat(os.path.basename(f).split('_')[1][:10]) < cut:
                 os.remove(f)
         except Exception:  # noqa
@@ -216,8 +222,9 @@ def send_mail(R, files):
     m['From'], m['To'] = user, ', '.join(to)
     m.set_content('請用支援 HTML 的信箱閱讀')
     if R.get('partial'):
-        m.add_alternative(f"<h3>{R['head']}</h3><p>附件是目前的進度檔。下一次排程會自動接續；如果想先看結果，"
-                          "上傳到 App「🌐 全市場分批自動跑 → 📁 從進度檔接續／合併」→ 開始，App 會從斷點接著跑完。</p>", subtype='html')
+        m.add_alternative(f"<h3>{R['head']}</h3>" + ("<p>附件是目前的進度檔。下一次排程會自動接續；如果想先看結果，"
+                          "上傳到 App「🌐 全市場分批自動跑 → 📁 從進度檔接續／合併」→ 開始，App 會從斷點接著跑完。</p>" if files else
+                          "<p>請到 GitHub → Actions 看這次執行的紀錄；常見原因：FinMind Token 過期或換過、贊助方案到期、FinMind 主機維護。</p>"), subtype='html')
     else:
         m.add_alternative(html_report(R), subtype='html')
     for name, data, mt in files:
@@ -271,8 +278,20 @@ def main(argv=None):
     if os.path.exists(mailed) and not a.force:
         log('今天已完成並寄出，不重跑')
         return 0
+    # 2026-12-11 先測 FinMind：連不上／Token 失效／額度問題 → 寄警告信＋讓 Actions 顯示紅色失敗（以前會被當成休市日、默默結束）
+    try:
+        _bars = U.fetch_price('TAIEX', token, 15)
+        last = str(_bars[-1]['date'])[:10] if _bars else ''
+        log(f'FinMind 連線正常，加權指數最新 {last or "（無資料）"}')
+    except Exception as ex:  # noqa
+        log(f'❌ FinMind 連線失敗：{ex}')
+        if not a.no_mail:
+            try:
+                send_mail(dict(d=d, head=f'❌ FinMind 連線失敗，今天沒跑：{str(ex)[:150]}', partial=True), [])
+            except Exception as ex2:  # noqa
+                log('警告信也寄不出去', ex2)
+        return 1
     if not a.force:
-        last = safe(lambda: str(U.fetch_price('TAIEX', token, 15)[-1]['date'])[:10], '', '加權指數日期')
         if last < d:
             hrs = (now - dt.datetime.combine(sess, dt.time(13, 30), tzinfo=TPE)).total_seconds() / 3600
             log(f'FinMind 最新加權指數 {last or "?"}，' + ('今天應是休市日，不跑' if hrs >= 10 else '今天資料還沒到，等下一次排程'))
