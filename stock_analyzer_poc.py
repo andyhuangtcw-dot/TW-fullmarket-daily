@@ -5603,6 +5603,48 @@ def eps_loss_ids(ids, token, cache):
     return out
 
 
+BOOK_MOON = {   # 2026-12-14 朱家泓講義 6-15「如何操作飆股」：照書中條件（大量／均線多排）重測 2017～2026 台股 175 萬筆，飆股率＝20日漲>30%（全部 3.44%）
+    'again': '🔁再飆',      # 飆股的三種變化（起飆拉回／長黑洗盤／蓄勢整理再飆）：第一段漲≥30% → 拉回≥3%、≥2天 → 量比≥1.5 收盤創前高
+                            #   20日飆股率 10.25%（2.98倍，10/10年；隔天買 9.28%）；S/W候選＋再飆 13.1%（60日 22%）；20日跌>15% 16.8%（約2倍）
+    'kbp': '🔥月線橫盤突破',   # K線橫盤的突破＋均線多排＋量比≥1.5：5.71%（1.66倍，10/10年）
+    'nb': '🔥前高第二隻腳',    # N字底＋均線多排＋量比≥1.5：5.66%（1.64倍，10/10年）
+    'rb': '🔥圓弧底爆量',      # 圓弧底＋量比≥2：4.86%（1.41倍，10/10年）
+}   # 均線糾結突破（2.89%）、頭肩底（3.40%）、複式頭肩底（3.44%）、三重底（3.90%）照書中條件也沒有提高飆股率 → 不標
+
+
+def book_moon_tags(row, close):
+    """回傳講義 6-15 有效飆股型態標籤（list）；close＝收盤價陣列（最後一筆＝今天）"""
+    tags = []
+    rw = row or {}
+    vr = rw.get('volRatio')
+    vr = vr if isinstance(vr, (int, float)) and vr == vr else 0
+    mab = rw.get('maBull') == 1
+    try:
+        c = [float(x) for x in close[-41:]]
+        if len(c) >= 41 and vr >= 1.5:
+            prev20 = c[-21:-1]
+            hi = max(prev20)
+            age = len(prev20) - 1 - prev20.index(hi)
+            lo40 = min(c[:-1])
+            if lo40 > 0 and hi / lo40 - 1 >= 0.30 and age >= 2 and c[-2] < hi * 0.97 and c[-1] > hi:
+                tags.append(BOOK_MOON['again'])
+    except Exception:  # noqa
+        pass
+    if rw.get('ph_kbp') == 1 and mab and vr >= 1.5:
+        tags.append(BOOK_MOON['kbp'])
+    if rw.get('ph_nb') == 1 and mab and vr >= 1.5:
+        tags.append(BOOK_MOON['nb'])
+    if rw.get('ph_rb') == 1 and vr >= 2:
+        tags.append(BOOK_MOON['rb'])
+    return tags
+
+
+def book_moon_rank(txt):
+    """B方案同分排序用：🔁再飆 2 分、其他有效型態 1 分"""
+    t = str(txt or '')
+    return (2 if '🔁' in t else 0) + (1 if '🔥' in t else 0)
+
+
 def hot_picks(df, k=HOT_N, th=HOT_MIN, excl=None):
     """2026-11-15 🔥B方案：本月建議清單（全部，不限前20）裡命中 S／W 組合數 ≥8 的股票，依命中數、60日波動低排序 → (前 k 檔, 全部命中≥8)。
     上市 2017～2021 五年樣本外逐日回測（欄位完整，換股日錯開10種取中位數）：年化 40.8%、最大回撤 −23%、最差起始日 31%；
@@ -5614,7 +5656,8 @@ def hot_picks(df, k=HOT_N, th=HOT_MIN, excl=None):
     main = main.reset_index(drop=True)   # 2026-11-19 合併進度檔後 index 可能重複，布林篩選會對錯列（NaN 命中數混進來）
     h = pd.to_numeric(main['S+W命中數'], errors='coerce').fillna(0).astype(int)
     v = pd.to_numeric(main['_vol'], errors='coerce').fillna(1e9) if '_vol' in main.columns else 0
-    allh = main.assign(**{'S+W命中數': h})[h >= th].assign(_v=v).sort_values(['S+W命中數', '_v'], ascending=[False, True]).drop(columns=['_v'])
+    bm = main['📈飆股型態'].map(book_moon_rank) if '📈飆股型態' in main.columns else 0   # 2026-12-14 同分時講義有效飆股型態優先
+    allh = main.assign(**{'S+W命中數': h})[h >= th].assign(_v=v, _bm=bm).sort_values(['S+W命中數', '_bm', '_v'], ascending=[False, False, True]).drop(columns=['_v', '_bm'])
     if excl:
         allh = allh[~allh['股票'].astype(str).isin(set(map(str, excl)))]
     return allh.head(k), allh
@@ -5818,6 +5861,7 @@ def summary_frame(results, extras_flags, K, live=None):
         rec['回後買上漲'] = '✅ 符合進場' if pb['allPass'] else f"❌ {pb['requiredPassed']}/{pb['requiredTotal']}"
         rec['型態確認'] = pt_icon + ' ' + ('、'.join(pnames) if pnames else '無')
         rec['⚡短線'] = short_hits(r['row'], rec.get('漲跌幅%'))   # 2026-12-14
+        rec['📈飆股型態'] = '、'.join(book_moon_tags(r['row'], b.close))   # 2026-12-14 講義6-15
         def _t(c, kind):
             bt = best_t(combo_stats(c, kind, K, live))
             return f'(t{bt:.1f})' if bt is not None else ''
@@ -5878,7 +5922,7 @@ def summary_frame(results, extras_flags, K, live=None):
     # 欄位順序：股票、名稱之後依序放 股價、漲跌幅%、選股型命中、指定組合命中、型態確認；不顯示 評等、命中數、+DI/-DI/ADX/ADXR
     df = df.rename(columns={'收盤': '股價'}).drop(columns=['評等', '命中數', '+DI', '-DI', 'ADX', 'ADXR'], errors='ignore')
     mark_top(df)
-    front = ['類股', '股票', '名稱', '🏅標示', '股價', '漲跌幅%', '最高勝率%', '最高飆股率%', '命中類別數', '組合型態', '大盤適用', '選股型命中', '指定組合命中', '回測高勝率命中', '回測飆股命中', '型態確認', '⚡短線']
+    front = ['類股', '股票', '名稱', '🏅標示', '股價', '漲跌幅%', '最高勝率%', '最高飆股率%', '命中類別數', '組合型態', '大盤適用', '選股型命中', '指定組合命中', '回測高勝率命中', '回測飆股命中', '型態確認', '📈飆股型態', '⚡短線']
     return df[[c for c in front if c in df.columns] + [c for c in df.columns if c not in front]]
 
 
@@ -6925,7 +6969,7 @@ def parse_stocks(txt):
     return [s.strip() for s in re.split(r'[\n,，、\s]+', txt or '') if s.strip()]
 
 
-APP_VERSION = '2026-12-14b 📊 成長排行榜（月營收＋季報）'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
+APP_VERSION = '2026-12-14c 📈 講義6-15飆股型態（🔁再飆／有效起漲型態）＋B方案同分優先'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
 
 CSS = """
 <style>
@@ -7554,6 +7598,8 @@ def render_batch(st, ss, K):
     f_pb = c1.radio('進場條件', ['全部', '✅ 符合進場', '❌ 不符合'], horizontal=True)
     f_sc = c2.radio('評分', ['全部', '80+', '65-79', '50-64', '<50'], horizontal=True)
     f_pt = c3.radio('型態確認', ['全部', '✅ 已突破', '🔥 剛突破', '🕒 成形中', '－ 無'], horizontal=True)
+    st.caption('📈飆股型態（朱家泓講義 6-15，照書中量／均線條件 10 年回測，20日漲>30% 的比例；全部股票 3.4%）：🔁再飆＝第一段漲≥30%→拉回≥3%→放量創前高 10.3%（3倍，S/W候選股再加上 13%）；'
+               '🔥月線橫盤突破 5.7%、🔥前高第二隻腳 5.7%、🔥圓弧底爆量 4.9%；大跌機率也較高（再飆 20日跌>15% 約 17%），照講義跌破前一天低點出場。🔥B方案命中數同分時這些股票排前面')
     st.caption('⚡短線組合（摘要表「⚡短線」欄，持有天數標在後面；回測挑出的 1～3 日勝率最高組合，實際勝率可能再低 2～3 個百分點）：' + short_combo_note())
     kw = c4.text_input('搜尋代號/名稱')
     m = pd.Series(True, index=df.index)
