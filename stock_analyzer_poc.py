@@ -4928,6 +4928,118 @@ def mp_panel_line(pr):
             + (f"　→ 持股策略：{pr['pick']}" if pr.get('pick') else '　→ 持股策略模擬沒有比永遠滿倉更好的方式，建議持股維持原規則'))
 
 
+# ── 2026-12-14 📊 成長排行榜（台股）：FinMind 沒有分析師共識預估 → 用「已公布」的月營收與季報當成長動能 ──
+def growth_one_tw(sid, token, asof=None):
+    """月營收（最新月 YoY、近3月 YoY、累計 YoY、YoY 加速）＋季報（最新季 EPS YoY、近4季 EPS YoY、毛利率年增）"""
+    asof = asof or _ds(dt.date.today())
+    rec = {'股票': sid}
+    rev = fetch_revenue_hist(sid, token, 800)
+    if rev:
+        ly, lm = max(rev)
+        rec['最新月'] = f'{ly}/{lm:02d}'
+
+        def ysum(months):
+            a = [rev.get(m) for m in months]
+            b = [rev.get((y - 1, mm)) for y, mm in months]
+            if any(v is None for v in a + b) or sum(b) <= 0:
+                return None
+            return round((sum(a) / sum(b) - 1) * 100, 1)
+        last3 = [_add_months(ly, lm, -k) for k in range(3)]
+        prev3 = [_add_months(ly, lm, -k) for k in range(3, 6)]
+        rec['月營收YoY%'] = ysum([(ly, lm)])
+        rec['近3月營收YoY%'] = ysum(last3)
+        rec['累計營收YoY%'] = ysum([(ly, m) for m in range(1, lm + 1)])
+        p3 = ysum(prev3)
+        if rec['近3月營收YoY%'] is not None and p3 is not None:
+            rec['營收YoY加速pp'] = round(rec['近3月營收YoY%'] - p3, 1)
+        prev = [v for (y, m), v in rev.items() if (y, m) != (ly, lm) and (ly * 12 + lm) - (y * 12 + m) <= 23]
+        rec['營收創24月新高'] = '✅' if len(prev) >= 18 and rev[(ly, lm)] > max(prev) else ''
+    try:
+        fh = [x for x in fetch_fin_hist(sid, token, 1000) if x[2].get('eps') is not None]
+    except Exception:  # noqa
+        fh = []
+    if fh:
+        by = {x[0]: x[2] for x in fh}
+        qd, q = fh[-1][0], fh[-1][2]
+        ly_q = by.get(f'{int(qd[:4]) - 1}{qd[4:]}')
+        rec['最新季'] = f"{qd[:4]}Q{(int(qd[5:7]) + 2) // 3}"
+        rec['季EPS'] = q['eps']
+        if ly_q and ly_q.get('eps') is not None:
+            rec['季EPS YoY%'] = round((q['eps'] / ly_q['eps'] - 1) * 100, 1) if ly_q['eps'] > 0 else None
+            if ly_q['eps'] <= 0 < q['eps']:
+                rec['備註'] = '轉盈'
+            try:
+                rec['毛利率年增pp'] = round((q['gp'] / q['rev'] - ly_q['gp'] / ly_q['rev']) * 100, 1)
+            except Exception:  # noqa
+                pass
+        if len(fh) >= 8:
+            e4 = sum(x[2]['eps'] for x in fh[-4:])
+            p4 = sum(x[2]['eps'] for x in fh[-8:-4])
+            rec['近4季EPS'] = round(e4, 2)
+            rec['近4季EPS YoY%'] = round((e4 / p4 - 1) * 100, 1) if p4 > 0 else None
+    return rec
+
+
+def render_growth_rank_tw(st, ss, K):
+    st.markdown('### 📊 成長排行榜（已公布的月營收＋季報）')
+    st.caption('FinMind 沒有分析師預估，這裡用「已公布」的數字排行：月營收（每月10日前公布）與季報 EPS。每檔 2 次 FinMind 查詢。'
+               '回測參考：營收創24個月新高之後60日平均 +11.7%（全部 +5.8%），是台股最有效的基本面訊號（2017～2021）；其他成長數字當參考，不是買進訊號。')
+    tok = ss.get('token', '').strip()
+    if not tok:
+        st.info('請先在側欄輸入 FinMind Token。')
+        return
+    B = ss.get('batch') or {}
+    srcs = [f'上市＋上櫃全部（約 {len(TWSE_LIST) + len(TPEX_LIST)} 檔，約 {2 * (len(TWSE_LIST) + len(TPEX_LIST)):,} 次查詢，可能超過每小時上限）']
+    if B.get('results'):
+        srcs.insert(0, f"目前批次分析的股票（{len(B['results'])} 檔）")
+    c1, c2 = st.columns([2, 1.3])
+    src = c1.radio('股票範圍', srcs, key='grt_src')
+    key = c2.selectbox('排序', ['近3月營收YoY%', '月營收YoY%', '累計營收YoY%', '營收YoY加速pp', '季EPS YoY%', '近4季EPS YoY%', '毛利率年增pp'], key='grt_key')
+    if src.startswith('目前批次'):
+        ids = [str(r['stockId']) for r in B['results']]
+        nm = {str(r['stockId']): r.get('name', '') for r in B['results']}
+    else:
+        ids = list(dict.fromkeys(list(TWSE_LIST) + list(TPEX_LIST)))
+        nm = None
+    if st.button(f'🔄 抓取 {len(ids)} 檔的營收與季報', key='grt_go'):
+        if nm is None:
+            nm = fetch_name_map(tok)
+        prog = st.progress(0.0, text='抓取中…')
+        rows, errs = [], []
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            futs = {ex.submit(growth_one_tw, sid, tok): sid for sid in ids}
+            for i, f in enumerate(as_completed(futs)):
+                try:
+                    rows.append(f.result())
+                except Exception as e:  # noqa
+                    errs.append(f'{futs[f]}：{str(e)[:80]}')
+                prog.progress((i + 1) / len(ids), text=f'抓取中… {i + 1}/{len(ids)}')
+        prog.empty()
+        ss['growth_rank_tw'] = dict(rows=rows, errs=errs, nm=nm, time=dt.datetime.now().strftime('%m/%d %H:%M'))
+    G = ss.get('growth_rank_tw')
+    if not G:
+        return
+    df = pd.DataFrame(G['rows'])
+    if df.empty:
+        st.warning('沒有取得任何資料。' + ('；'.join(G['errs'][:3]) if G['errs'] else ''))
+        return
+    df.insert(1, '名稱', df['股票'].map(lambda x: (G.get('nm') or {}).get(x, '')))
+    if key in df:
+        df = df.sort_values(key, ascending=False, na_position='last')
+    cols = [c for c in ['股票', '名稱', '最新月', '月營收YoY%', '近3月營收YoY%', '累計營收YoY%', '營收YoY加速pp', '營收創24月新高',
+                        '最新季', '季EPS', '季EPS YoY%', '近4季EPS', '近4季EPS YoY%', '毛利率年增pp', '備註'] if c in df]
+    df = df[cols].reset_index(drop=True)
+    df.index = df.index + 1
+    st.caption(f"{G['time']} 抓取：{len(G['rows'])} 檔有資料，失敗 {len(G['errs'])} 檔；依「{key}」排序（EPS 去年同期 ≤0 時不算成長率，備註標示轉盈）")
+    st.dataframe(df, use_container_width=True, height=600)
+    st.download_button('📥 下載排行榜 CSV', df.to_csv(index_label='排名').encode('utf-8-sig'),
+                       f'台股成長排行榜_{dt.date.today()}.csv', 'text/csv', key='grt_dl')
+    if G['errs']:
+        with st.expander(f"失敗 {len(G['errs'])} 檔"):
+            st.write('；'.join(G['errs'][:50]))
+
+
 def render_market_pred(st, ss, K):
     st.subheader('🔮 大盤預測評分卡（walk-forward 樣本外驗證）')
     st.caption('用 10 年以上的大盤層級指標（' + MP_DESC + '），每半年只用「當時以前」的資料重算各指標權重，預測下半年。'
@@ -5319,6 +5431,60 @@ def top30_hits(row):
 F277_COMBO = ['爆量(≥2倍均量)', '距52週高點≤5%', '短線過熱(高於月線≥20%)']   # 2026-11-15 💥F277 飆股起漲訊號
 
 
+REVH_N = 20   # 2026-12-13 📈 營收創24月新高觀察名單：最多列幾檔
+
+
+def rev_high_watch(results, df=None, n=REVH_N):
+    """2026-12-13 📈 營收創24個月新高觀察名單（B方案空手或補位時參考）。
+    2017～2021 每日回測（營收欄位有資料的5年）：營收創24月新高 60日平均 +11.7%（全部 +5.8%）、勝率 55.6%、60日漲≥30% 19.2%（全部 12.6%），
+    同日超額 +5.5%（t=4.0，5年都為正），抓到當年50大飆股的機率約2倍；再加外資買超／近52週高點／營收連3月正幾乎不加分。
+    B方案的股票 99% 也符合，但超額只有 B方案（+11.9%）的一半 → 只當觀察名單，不寫進買進規則。需要勾「月營收」才有資料"""
+    rows = []
+    for r in results or []:
+        rw = r.get('row') or {}
+        if rw.get('revHigh24') != 1:
+            continue
+        rows.append({'股票': str(r['stockId']), '名稱': r.get('name', ''), '多方力道': r.get('total'),
+                     '最新月營收YoY%': rw.get('revYoY'), '營收YoY連3月正': '✅' if rw.get('revYoy3Pos') == 1 else '',
+                     '距52週高點%': round(rw['high52Dist'], 1) if isinstance(rw.get('high52Dist'), (int, float)) else None})
+    if not rows:
+        return pd.DataFrame()
+    w = pd.DataFrame(rows)
+    if df is not None and len(df) and '股票' in df.columns:
+        m = df.drop_duplicates('股票').set_index(df.drop_duplicates('股票')['股票'].astype(str))
+        for c in ('股價', 'S+W命中數', '組合型態'):
+            if c in m.columns:
+                w[c] = w['股票'].map(m[c])
+    w = w.sort_values('多方力道', ascending=False, na_position='last').head(n)
+    lead = [c for c in ('股票', '名稱', '股價', '多方力道', 'S+W命中數', '組合型態', '最新月營收YoY%', '營收YoY連3月正', '距52週高點%') if c in w.columns]
+    return w[lead].reset_index(drop=True)
+
+
+SHORT_COMBOS = [   # 2026-12-14 ⚡短線組合（持有2～3天）：2017～2026 台股每日回測 170萬筆、69個條件窮舉1～3條件組合（約4.4萬組），
+    # 2017～2021 挑選 → 2022～2026 驗證，兩段都高、出現≥300天、10年中≥8年勝過當年平均；已排除「當天漲停（多半買不到）」的樣本。
+    # 台股一買一賣成本約 0.585%，只收平均報酬 ≥1% 的組合（1日組合扣成本後為負，不收）
+    ('⚡T1', ['地量(≤0.5倍均量)', '近3日漲停', '外資近5日買超'], 2, '2日勝率 62%→57.6%（前段→後段，基準約46%），平均 +1.1%'),
+    ('⚡T2', ['大盤跌破60日均線', '成交金額大(20日均≥20億)', '毛利率連2季年增'], 3, '3日勝率 57.8%→57.8%，平均 +1.9%'),
+    ('⚡T3', ['CMF資金流買方佔優(近20日≥0.1)', '成交金額大(20日均≥20億)', 'EPS轉盈(去年同季≤0)'], 2, '2日勝率 56.2%→58.0%，平均 +1.8%'),
+]
+SHORT_LIMIT_PCT = 9.5   # 台股：今天漲停多半鎖死買不到 → 標示提醒
+
+
+def short_hits(row, chg=None):
+    """2026-12-14 ⚡短線組合命中 → 例：'⚡T2(持3日)'；今天漲停時加註買不到"""
+    try:
+        hit = [k for k, combo, _, _ in SHORT_COMBOS if matched_combos(row, [combo])]
+    except Exception:  # noqa
+        return ''
+    if not hit:
+        return ''
+    days = {k: d for k, _, d, _ in SHORT_COMBOS}
+    s = ' '.join(f'{k}(持{days[k]}日)' for k in hit)
+    if chg is not None and chg >= SHORT_LIMIT_PCT:
+        s += '（今天漲停，多半買不到）'
+    return s
+
+
 def f277_hit(row):
     """2026-11-15 💥F277（爆量≥2倍＋距52週高點≤5%＋短線過熱）：上市10年每年十大飆股起漲時命中 29%（全體 7%，4.2倍），10年每年都出現；
     當成 B 方案補空位的規則回測：樣本外年化 42→51% 但回撤 −23→−29%、近5年反而較差 → 只標示、不寫進規則"""
@@ -5326,6 +5492,10 @@ def f277_hit(row):
         return bool(matched_combos(row, [F277_COMBO]))
     except Exception:  # noqa
         return False
+
+
+def short_combo_note():
+    return '　'.join(f'{k}＝' + '＋'.join(c) + f'：{t}' for k, c, _, t in SHORT_COMBOS)
 
 
 def top30_tags(row):
@@ -5647,6 +5817,7 @@ def summary_frame(results, extras_flags, K, live=None):
                 rec['三大法人(近3月合計)'] = None
         rec['回後買上漲'] = '✅ 符合進場' if pb['allPass'] else f"❌ {pb['requiredPassed']}/{pb['requiredTotal']}"
         rec['型態確認'] = pt_icon + ' ' + ('、'.join(pnames) if pnames else '無')
+        rec['⚡短線'] = short_hits(r['row'], rec.get('漲跌幅%'))   # 2026-12-14
         def _t(c, kind):
             bt = best_t(combo_stats(c, kind, K, live))
             return f'(t{bt:.1f})' if bt is not None else ''
@@ -5707,7 +5878,7 @@ def summary_frame(results, extras_flags, K, live=None):
     # 欄位順序：股票、名稱之後依序放 股價、漲跌幅%、選股型命中、指定組合命中、型態確認；不顯示 評等、命中數、+DI/-DI/ADX/ADXR
     df = df.rename(columns={'收盤': '股價'}).drop(columns=['評等', '命中數', '+DI', '-DI', 'ADX', 'ADXR'], errors='ignore')
     mark_top(df)
-    front = ['類股', '股票', '名稱', '🏅標示', '股價', '漲跌幅%', '最高勝率%', '最高飆股率%', '命中類別數', '組合型態', '大盤適用', '選股型命中', '指定組合命中', '回測高勝率命中', '回測飆股命中', '型態確認']
+    front = ['類股', '股票', '名稱', '🏅標示', '股價', '漲跌幅%', '最高勝率%', '最高飆股率%', '命中類別數', '組合型態', '大盤適用', '選股型命中', '指定組合命中', '回測高勝率命中', '回測飆股命中', '型態確認', '⚡短線']
     return df[[c for c in front if c in df.columns] + [c for c in df.columns if c not in front]]
 
 
@@ -6754,7 +6925,7 @@ def parse_stocks(txt):
     return [s.strip() for s in re.split(r'[\n,，、\s]+', txt or '') if s.strip()]
 
 
-APP_VERSION = '2026-12-05 ⚠️融資使用≥30%＋✅DMI三大買超標示'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
+APP_VERSION = '2026-12-14b 📊 成長排行榜（月營收＋季報）'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
 
 CSS = """
 <style>
@@ -7149,7 +7320,7 @@ def main():
             elif stt['failed'] > max(20, stt['total'] * 0.2):
                 st.warning(f"⚠️ 有 {stt['failed']} 檔失敗（共 {stt['total']} 檔），結果可能不完整。主要原因：" + '；'.join(stt.get('top_fail') or []))
 
-    tab_batch, tab_track, tab_bt, tab_mp = st.tabs(['📋 批次分析', '📈 命中追蹤', '🔬 歷史回測', '🔮 大盤預測'])
+    tab_batch, tab_track, tab_bt, tab_mp, tab_gr = st.tabs(['📋 批次分析', '📈 命中追蹤', '🔬 歷史回測', '🔮 大盤預測', '📊 成長排行'])
     with tab_batch:
         render_batch(st, ss, K)
     with tab_track:
@@ -7158,6 +7329,8 @@ def main():
         render_backtest(st, ss, K)
     with tab_mp:
         render_market_pred(st, ss, K)
+    with tab_gr:
+        render_growth_rank_tw(st, ss, K)
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -7300,6 +7473,14 @@ def render_batch(st, ss, K):
             _f277 = [r for r in results if r.get('row') is not None and f277_hit(r['row'])]
             st.markdown('**💥 F277 飆股起漲訊號**（爆量≥2倍＋距52週高點≤5%＋短線過熱；這次分析的全部股票）：'
                         + ('、'.join(f"{r['stockId']} {r.get('name', '')}" for r in sorted(_f277, key=lambda r: -(r.get('total') or 0))) if _f277 else '目前沒有股票命中'))
+            _rh = rev_high_watch(results, df)   # 2026-12-13 📈 營收創24月新高觀察名單
+            st.markdown(f'**📈 營收創24個月新高觀察名單**（依多方力道取前 {REVH_N} 檔；B方案空手、或想找補位候選時參考）'
+                        + ('' if len(_rh) else '：目前沒有股票符合（需要勾「月營收」才有資料）'))
+            if len(_rh):
+                st.dataframe(_rh, hide_index=True, use_container_width=True)
+            st.caption('2017～2021 台股每日回測：營收創24月新高之後60日平均 +11.7%（全部股票 +5.8%）、勝率 56%、60日漲≥30% 的比例 19%（全部 13%），'
+                       '比同日平均多 +5.5%（5年都為正）；再加外資買超、接近52週高點、營收連3月正幾乎不加分。'
+                       'B方案的股票 99% 也符合這個條件，但這份名單的超額只有 B方案的一半 → **只當觀察名單，不是買進訊號**。全市場分批自動跑只保留候選股，這裡只會列出有進候選的股票')
             st.caption('上市10年（2017～2026）每年十大飆股，起漲時有 29% 命中 F277（全體股票只有 7%，4.2倍，10年每年都出現），是最像飆股起漲的組合。'
                        '但每天也有很多命中後不會漲的股票：當成 B 方案補空位的規則回測，樣本外年化 42→51%、回撤卻從 −23% 加深到 −29%，近5年反而較差 → 只標示參考、不寫進規則。'
                        '名稱欄也會標 💥F277。全市場分批自動跑只保留候選股，這裡只會列出有進候選的股票')
@@ -7373,6 +7554,7 @@ def render_batch(st, ss, K):
     f_pb = c1.radio('進場條件', ['全部', '✅ 符合進場', '❌ 不符合'], horizontal=True)
     f_sc = c2.radio('評分', ['全部', '80+', '65-79', '50-64', '<50'], horizontal=True)
     f_pt = c3.radio('型態確認', ['全部', '✅ 已突破', '🔥 剛突破', '🕒 成形中', '－ 無'], horizontal=True)
+    st.caption('⚡短線組合（摘要表「⚡短線」欄，持有天數標在後面；回測挑出的 1～3 日勝率最高組合，實際勝率可能再低 2～3 個百分點）：' + short_combo_note())
     kw = c4.text_input('搜尋代號/名稱')
     m = pd.Series(True, index=df.index)
     if f_pb != '全部':

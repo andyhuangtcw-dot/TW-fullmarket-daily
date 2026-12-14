@@ -72,6 +72,17 @@ def install_throttle(per_hour, max_wait_min=70):
     U.api_get = api_get   # 模組內所有 fetch_* 都透過這個名字呼叫
 
 
+def finmind_user_info(token):
+    """FinMind 帳號狀態（等級、每小時上限、這小時已用）"""
+    try:
+        import requests
+        j = requests.get('https://api.web.finmindtrade.com/v2/user_info', params={'token': token}, timeout=30).json()
+        keep = {k: j.get(k) for k in ('status', 'msg', 'level', 'level_title', 'api_request_limit', 'api_request_limit_hour', 'user_count') if k in j}
+        return '、'.join(f'{k}={v}' for k, v in keep.items()) or str(j)[:200]
+    except Exception as e:  # noqa
+        return f'查詢失敗：{e}'
+
+
 def paths(d):
     # 檔名加市場前綴：台股、美股放在同一個 repo 也不會互相覆蓋
     return (os.path.join(STATE, f'tw_progress_{d}.json.gz'), os.path.join(STATE, f'tw_done_{d}.json.gz'),
@@ -150,7 +161,7 @@ def safe(fn, default=None, tag=''):
 
 
 ERRS = []
-SHOW = ['精選', 'S+W命中數', '全天候', '🎯高勝率', '⚠️高回撤', '類股', '股票', '名稱', '股價', '多方力道', '組合型態']
+SHOW = ['精選', 'S+W命中數', '全天候', '🎯高勝率', '⚠️高回撤', '類股', '股票', '名稱', '股價', '多方力道', '組合型態', '型態確認', '⚡短線']   # 2026-12-13 加型態確認；12-14 加⚡短線
 
 
 def build_report(cands, pool, K, token, d):
@@ -176,6 +187,7 @@ def build_report(cands, pool, K, token, d):
     pm = safe(lambda: U.monthly_picks(df)[0], None, '本月建議組合') if df is not None and len(df) else None
     R['main20'] = pm[[c for c in SHOW if c in pm.columns]] if pm is not None and len(pm) else pd.DataFrame()
     R['cands'] = df[[c for c in SHOW if c in df.columns]] if df is not None and len(df) else pd.DataFrame()
+    R['revh'] = safe(lambda: U.rev_high_watch(cands, df), pd.DataFrame(), '營收創新高名單')   # 2026-12-13
     R['chk'], R['chk_txt'] = check_day_info(dt.date.fromisoformat(d))
     if n:
         names = '、'.join(f"{r['股票']} {r['名稱']}（命中{U._hitn(r.get('S+W命中數'))}）" for _, r in hp.iterrows())
@@ -202,6 +214,7 @@ def html_report(R):
     if R.get('excl'):
         s += f"<p>⛔ 已排除（最新季虧損或連2季營業現金流為負）：{R['excl']}</p>"
     s += '<h3>🔥 建議持股（B方案）</h3>' + tb(R['hot'])
+    s += '<h3>📈 營收創24個月新高觀察名單（依多方力道；B方案空手時參考，不是買進訊號）</h3>' + tb(R.get('revh'))
     s += '<h3>大盤溫度計</h3><p>' + '<br>'.join(R['market']) + '</p>'
     s += '<h3>📦 本月建議組合（主力）</h3>' + tb(R['main20'])
     if ERRS:
@@ -278,6 +291,7 @@ def main(argv=None):
     if os.path.exists(mailed) and not a.force:
         log('今天已完成並寄出，不重跑')
         return 0
+    log('FinMind 帳號狀態：', finmind_user_info(token))
     # 2026-12-11 先測 FinMind：連不上／Token 失效／額度問題 → 寄警告信＋讓 Actions 顯示紅色失敗（以前會被當成休市日、默默結束）
     try:
         _bars = U.fetch_price('TAIEX', token, 15)
@@ -287,7 +301,7 @@ def main(argv=None):
         log(f'❌ FinMind 連線失敗：{ex}')
         if not a.no_mail:
             try:
-                send_mail(dict(d=d, head=f'❌ FinMind 連線失敗，今天沒跑：{str(ex)[:150]}', partial=True), [])
+                send_mail(dict(d=d, head=f'❌ FinMind 連線失敗，今天沒跑：{str(ex)[:150]}｜帳號狀態：{finmind_user_info(token)}', partial=True), [])
             except Exception as ex2:  # noqa
                 log('警告信也寄不出去', ex2)
         return 1
@@ -321,7 +335,7 @@ def main(argv=None):
             return 0
     R = build_report(cands, pool, K, token, d)
     log(R['head'], '｜', R['chk_txt'])
-    xls = U.sheets_to_xlsx([('🔥B方案', R['hot']), ('本月建議主力', R['main20']), ('候選股', R['cands'])])
+    xls = U.sheets_to_xlsx([('🔥B方案', R['hot']), ('本月建議主力', R['main20']), ('📈營收創新高', R.get('revh') if R.get('revh') is not None else pd.DataFrame()), ('候選股', R['cands'])])
     with open(done_f, 'rb') as fh:
         ck = fh.read()
     files = [(f'台股全市場_{d}.xlsx', xls, ('application', 'vnd.openxmlformats-officedocument.spreadsheetml.sheet')),
