@@ -303,8 +303,8 @@ def main(argv=None):
     if not last:
         log('FinMind 加權指數沒有資料，等下一次排程')
         return 0
-    if not a.force and today.weekday() < 5 and last < str(today) and dt.time(13, 30) <= now.time() < dt.time(18, 0):
-        log(f'今天收盤資料更新中（最新 {last}），18:00 後或下一次排程再跑，避免抓到一半新一半舊的資料')
+    if not a.force and today.weekday() < 5 and dt.time(13, 30) <= now.time() < dt.time(21, 30):
+        log(f'今天收盤後資料更新中（股價 14:30～17:30、三大法人 20:00、融資 21:00；FinMind 最新 {last}），21:30 後或下一次排程再跑')
         return 0
     d = last
     prog, done_f, mailed = paths(d)
