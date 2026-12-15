@@ -282,15 +282,8 @@ def main(argv=None):
     cleanup()
     install_throttle(a.per_hour)
     now = dt.datetime.now(TPE)
-    sess = (now - dt.timedelta(hours=12)).date()   # 台灣 12:00 以前執行都算前一個交易日（02:00～06:30 的排程分析前一天收盤）
+    sess = (now - dt.timedelta(hours=12)).date()   # 預設：台灣 12:00 以前執行算前一個交易日（實際分析日改看 FinMind 最新交易日，見下方）
     d = str(sess)
-    if not a.force and sess.weekday() >= 5:
-        log('週末，不跑')
-        return 0
-    prog, done_f, mailed = paths(d)
-    if os.path.exists(mailed) and not a.force:
-        log('今天已完成並寄出，不重跑')
-        return 0
     log('FinMind 帳號狀態：', finmind_user_info(token))
     # 2026-12-11 先測 FinMind：連不上／Token 失效／額度問題 → 寄警告信＋讓 Actions 顯示紅色失敗（以前會被當成休市日、默默結束）
     try:
@@ -305,11 +298,20 @@ def main(argv=None):
             except Exception as ex2:  # noqa
                 log('警告信也寄不出去', ex2)
         return 1
-    if not a.force:
-        if last < d:
-            hrs = (now - dt.datetime.combine(sess, dt.time(13, 30), tzinfo=TPE)).total_seconds() / 3600
-            log(f'FinMind 最新加權指數 {last or "?"}，' + ('今天應是休市日，不跑' if hrs >= 10 else '今天資料還沒到，等下一次排程'))
-            return 0
+    # 2026-12-15 GitHub 排程常延遲十幾小時：改成「分析 FinMind 最新的交易日，還沒寄過就跑」，延遲到下午也不會漏掉前一天
+    today = now.date()
+    if not last:
+        log('FinMind 加權指數沒有資料，等下一次排程')
+        return 0
+    if not a.force and today.weekday() < 5 and last < str(today) and dt.time(13, 30) <= now.time() < dt.time(18, 0):
+        log(f'今天收盤資料更新中（最新 {last}），18:00 後或下一次排程再跑，避免抓到一半新一半舊的資料')
+        return 0
+    d = last
+    prog, done_f, mailed = paths(d)
+    if os.path.exists(mailed) and not a.force:
+        log(f'{d} 已完成並寄出，不重跑')
+        return 0
+    log(f'分析交易日：{d}')
     K = U.CONSTANTS()
     if os.path.exists(done_f):
         log('今天已分析完成，重跑候選股產生報告')
