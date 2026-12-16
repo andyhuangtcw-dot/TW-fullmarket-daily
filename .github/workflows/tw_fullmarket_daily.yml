@@ -27,6 +27,8 @@ jobs:
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main   # 2026-12-16 排隊的工作開始時抓最新 state，避免重跑、重複寄信
 
       - uses: actions/setup-python@v5
         with:
