@@ -105,17 +105,17 @@ def cleanup(keep_days=10):
 
 
 def check_day_info(d):
-    """B方案檢查日：每月 11 日、26 日（遇假日順延到之後第一個交易日；這裡用平日近似）"""
+    """B方案檢查日：每月 6 日、21 日（2026-12-19 起，跟 App CHECK_DAYS 同步；遇假日順延到之後第一個交易日；這裡用平日近似）"""
     prev = d - dt.timedelta(days=1)
     while prev.weekday() >= 5:
         prev -= dt.timedelta(days=1)
-    for k in (11, 26):
+    for k in U.CHECK_DAYS:
         t = d.replace(day=k)
         if prev < t <= d:
             return True, f'今天是檢查日（{k} 日）：留命中≥8 前5檔、命中數仍≥{U.HOT_KEEP} 的持股，其他賣掉（仍標 🚀進攻 的續抱）'
-    nxt = [d.replace(day=k) for k in (11, 26) if d.replace(day=k) > d]
+    nxt = [d.replace(day=k) for k in U.CHECK_DAYS if d.replace(day=k) > d]
     if not nxt:
-        nm = (d.replace(day=28) + dt.timedelta(days=4)).replace(day=11)
+        nm = (d.replace(day=28) + dt.timedelta(days=4)).replace(day=U.CHECK_DAYS[0])
         nxt = [nm]
     return False, f'非檢查日（下次 {nxt[0]:%m/%d}）：只補空位、不賣（停損照常：跌超過 {U.HOT_STOP}% 且沒標 🚀 就賣）'
 
