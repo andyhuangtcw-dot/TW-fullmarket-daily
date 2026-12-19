@@ -14,6 +14,7 @@
 import argparse
 import datetime as dt
 import glob
+import json
 import os
 import re
 import smtplib
@@ -111,7 +112,7 @@ def check_day_info(d):
     for k in (11, 26):
         t = d.replace(day=k)
         if prev < t <= d:
-            return True, f'今天是檢查日（{k} 日）：只留命中≥8 前5檔，其他賣掉（仍標 🚀進攻 的續抱）'
+            return True, f'今天是檢查日（{k} 日）：留命中≥8 前5檔、命中數仍≥{U.HOT_KEEP} 的持股，其他賣掉（仍標 🚀進攻 的續抱）'
     nxt = [d.replace(day=k) for k in (11, 26) if d.replace(day=k) > d]
     if not nxt:
         nm = (d.replace(day=28) + dt.timedelta(days=4)).replace(day=11)
@@ -164,6 +165,25 @@ ERRS = []
 SHOW = ['精選', 'S+W命中數', '全天候', '🎯高勝率', '⚠️高回撤', '類股', '股票', '名稱', '股價', '多方力道', '組合型態', '型態確認', '今日K棒', '均線排列', '⚠️K線警示', '🐇等待', '📈飆股型態', '趨勢（朱）', '⚡短線', '🎯大漲機率']   # 2026-12-13 加型態確認；12-14 加⚡短線、📈飆股型態
 
 
+def write_bplan(d, df, ha, R):
+    """2026-12-16 B方案下單訊號檔 state/bplan_<日期>.json：給本機的永豐 Shioaji 下單工具讀（只有股票代號、名稱、價格，不含任何個人資料）"""
+    hot = [str(x) for x in ha['股票']] if ha is not None and len(ha) else []
+    att = [str(x) for x in df.loc[df['組合型態'] == U.COMBO_STYLE_ICON['進攻'], '股票']] if df is not None and '組合型態' in df.columns else []
+    px = {}
+    if df is not None and len(df) and '股價' in df.columns:
+        px = {str(a): float(b) for a, b in zip(df['股票'], pd.to_numeric(df['股價'], errors='coerce')) if pd.notna(b)}
+    nm = {str(a): str(b) for a, b in zip(df['股票'], df['名稱'])} if df is not None and len(df) else {}
+    hits = {}   # 2026-12-19 續抱門檻：所有分析到、命中數 ≥HOT_KEEP 的股票（檢查日命中仍≥6 的持股續抱）
+    if df is not None and len(df) and 'S+W命中數' in df.columns:
+        hits = {str(a): U._hitn(b) for a, b in zip(df['股票'], df['S+W命中數']) if U._hitn(b) >= U.HOT_KEEP}
+    out = dict(v=2, date=d, hot_keep=U.HOT_KEEP, hits=hits, due=bool(R.get('chk')), nobuy=bool(R.get('nobuy')), r5=R.get('r5'),
+               hot_n=U.HOT_N, hot_min=U.HOT_MIN, hot_cap=U.HOT_CAP, hot_stop=U.HOT_STOP,
+               hot=hot, att=att, analyzed=[str(x) for x in (df['股票'] if df is not None and len(df) else [])],
+               names={k: nm.get(k, '') for k in set(hot) | set(att) | set(hits)}, price={k: px[k] for k in set(hot) | set(att) | set(hits) if k in px})
+    with open(os.path.join(STATE, f'bplan_{d}.json'), 'w', encoding='utf-8') as f:
+        json.dump(out, f, ensure_ascii=False)
+
+
 def build_report(cands, pool, K, token, d):
     R = dict(d=d, n_all=len(pool) + len(cands), n_cand=len(cands))
     df = safe(lambda: U.summary_frame(cands, dict(rev=True, pxyoy=True, inst=True, pe=True), K, None), pd.DataFrame(), '摘要表')
@@ -189,6 +209,7 @@ def build_report(cands, pool, K, token, d):
     R['cands'] = df[[c for c in SHOW if c in df.columns]] if df is not None and len(df) else pd.DataFrame()
     R['revh'] = safe(lambda: U.rev_high_watch(cands, df), pd.DataFrame(), '營收創新高名單')   # 2026-12-13
     R['chk'], R['chk_txt'] = check_day_info(dt.date.fromisoformat(d))
+    safe(lambda: write_bplan(d, df, ha, R), None, 'B方案下單訊號檔')   # 2026-12-16 給永豐 Shioaji 下單工具用
     if n:
         names = '、'.join(f"{r['股票']} {r['名稱']}（命中{U._hitn(r.get('S+W命中數'))}）" for _, r in hp.iterrows())
         R['head'] = f'🔥 {n} 檔，每檔 {w:g}%，現金 {100 - n * w:.0f}%'

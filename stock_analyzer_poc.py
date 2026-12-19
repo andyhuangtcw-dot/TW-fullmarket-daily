@@ -6003,6 +6003,7 @@ def taiex_r5(token, cache):
     return cache[k]
 
 
+HOT_KEEP = 6    # 2026-12-19 B方案檢查日續抱門檻：掉出前5、但命中數仍 ≥6 的持股續抱（命中<6 才賣）。十年回測（換股檢查日錯開5組取平均）：年化 68.0→74.1%、回撤 −42.7→−40.1%、換手少約5%；目前 11／26 日這組 56.6→61.2%
 HOT_STOP = 15   # 2026-11-19 B方案個股停損：從買進價跌超過 15%（但當天仍標 🚀進攻 就續抱）→ 賣出、空位照常補；到下個檢查日前不再買回
 
 
@@ -6025,13 +6026,14 @@ def pick_hold_rets(meta, results):
     return out
 
 
-def pick_rebalance_hot(meta, hot_ids, analyzed, due, k=HOT_N, att_ids=None, rets=None, nobuy=False):
+def pick_rebalance_hot(meta, hot_ids, analyzed, due, k=HOT_N, att_ids=None, rets=None, nobuy=False, hits=None):
     """2026-11-15 🔥B方案換股：檢查日（每月11日、26日）→ 持股只留「命中≥8 前5檔」，其他賣掉，空位補前5檔裡還沒持有的；
     非檢查日 → 不賣，只在有空位時補進新出現的命中≥8股票。沒補滿的部分是現金。
     2026-11-19 🚀進攻續抱（十年回測 年化 153.0→155.5%、回撤 −34.9→−33.9%，兩段都較好）：
     檢查日掉出前5、但當天仍標 🚀進攻 的持股 → 續抱（佔名額）；之後任何一天 🚀進攻 標籤消失 → 隔天就賣（空位照常補）。
     2026-11-19 個股停損（十年回測 年化 155.5→160.8%，樣本外 2017～21 126→136%、2022～26 持平，回撤不變）：
-    從買進價跌超過 HOT_STOP%、而且當天沒標 🚀進攻 → 賣出、空位照常補；這檔到下個檢查日前不再買回"""
+    從買進價跌超過 HOT_STOP%、而且當天沒標 🚀進攻 → 賣出、空位照常補；這檔到下個檢查日前不再買回
+    2026-12-19 續抱門檻：檢查日掉出前5、但命中數仍 ≥HOT_KEEP（6）的持股也續抱（hits＝{代號: 命中數}）"""
     if not meta or meta.get('ids') is None:
         return None
     held = [str(x) for x in meta['ids']]
@@ -6043,11 +6045,12 @@ def pick_rebalance_hot(meta, hot_ids, analyzed, due, k=HOT_N, att_ids=None, rets
     ban = set(stop) | (set() if due else {str(x) for x in (meta.get('ban') or [])})
     pool_ids = [s for s in hot_ids if s not in ban]
     tgt = set(pool_ids[:k])
+    hits = {str(a): _hitn(b) for a, b in (hits or {}).items()}
     if due:
-        keep = [s for s in held if s in tgt and s not in stop]
-        protk = [s for s in held if s not in tgt and s not in stop and s in analyzed and s in att]
+        keep = [s for s in held if (s in tgt or (s in analyzed and hits.get(s, 0) >= HOT_KEEP)) and s not in stop]   # 2026-12-19 命中仍≥6 續抱
+        protk = [s for s in held if s not in keep and s not in stop and s in analyzed and s in att]
         sell = [s for s in held if s not in keep and s not in protk and s in analyzed]
-        unk = [s for s in held if s not in tgt and s not in analyzed]
+        unk = [s for s in held if s not in keep and s not in analyzed]
         keep = keep + protk
         pool = pool_ids[:k]
     else:
@@ -6067,7 +6070,7 @@ def pick_rebalance_hot_text(rb, names, chk=None, half=False):
     nm = lambda L: '、'.join(f"{s} {names.get(s, '')}".strip() for s in L) or '無'
     _nx = (chk or (None,))[0]
     w = hot_weight(len(rb['new']), half)
-    hd = (f"**今天是檢查日（{_nx[5:]}）**：只留命中≥8前5檔，加上仍標 🚀進攻 的持股，其他賣掉" if rb['due'] else
+    hd = (f"**今天是檢查日（{_nx[5:]}）**：留命中≥8前5檔、命中數仍≥{HOT_KEEP}的持股，以及仍標 🚀進攻 的持股，其他賣掉" if rb['due'] else
           (f"非檢查日（下次 {_nx[5:]}）：不賣（停損、🚀進攻續抱股標籤消失除外），有空位才補新的命中≥8股票" if _nx else '非檢查日：不賣（停損、🚀進攻續抱股標籤消失除外），有空位才補新的命中≥8股票'))
     return (f"🔄 🔥B方案換股檢查｜{hd}\n\n"
             f"續抱 {len(rb['keep'])} 檔" + (f"（其中 🚀進攻續抱 {len(rb.get('protk') or [])} 檔：{nm(rb.get('protk') or [])}，🚀進攻標籤消失就賣）" if rb.get('protk') else '')
@@ -7295,7 +7298,7 @@ def parse_stocks(txt):
     return [s.strip() for s in re.split(r'[\n,，、\s]+', txt or '') if s.strip()]
 
 
-APP_VERSION = '2026-12-15f 加🎯大漲機率欄（二元羅吉特，只顯示不排序）'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
+APP_VERSION = '2026-12-19 B方案檢查日續抱門檻：命中仍≥6 的持股續抱'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
 
 CSS = """
 <style>
@@ -7724,7 +7727,7 @@ def render_batch(st, ss, K):
     if not B or not B['results']:
         st.info('在左側輸入 FinMind API Token 與股票代號，點擊「🔍 批次分析」即可開始。')
         st.markdown('#### 📘 每月操作流程（2026-11-15 改用🔥B方案）')
-        st.markdown('1. **🔮 更新大盤評分卡（每月一次）**　「🔮 大盤預測」按「執行大盤預測回測」。持股偏好預設「報酬優先」，減碼規則由評分卡依16年回測自動挑。\n2. **📦 選出本月20檔**　左側「🌐 全市場分批自動跑」選上市、上櫃或上市＋上櫃 → 開始 → 「📦 本月建議組合」就是全市場前20檔 → 按「📥 主力組合存成我的清單4」開始監控報酬。（也可以手動：清空清單4 → 分批跑、每批按「➕ 累加」→ 載入清單4再跑一次）　選股規則：命中 S 或 W、排除價格弱勢（低波動／近52週低／動能弱）與「只命中S且P/E<12」，🛡️全天候優先，依多方力道取前20檔。\n3. **🔥 買進（2026-11-15 改用B方案）**　「📦 本月建議組合」最上面的「🔥 建議持股」：只買命中 S／W 組合數 ≥8 的股票（「量能區間低檔＋距52週高點≤5%」這類組合合併只算1）（排除最新一季虧損、連2季營業現金流為負），最多5檔，平分資金、單檔上限50%（1檔50%、2檔各50%、3檔各33%、4檔25%、5檔20%），剩下放現金（沒有符合的就全部現金）。按「📥 🔥建議持股存成我的清單4」開始監控。大盤跌破60日線**不減碼**（2026-11-19 十年回測：不減半的報酬÷回撤較好）。實際可成交（收盤後分析、隔天下單）十年年化約 57%、回撤約 −37%；0050 約 24%。**想提高成交率：收盤前（13:20 左右）勾「盤中即時股價」跑分析，跳過已漲停鎖住的，收盤前下單**（回測約 92%）。\n4. **⏳ 補位與換股**　每天（至少每週幾次）跑全市場：有空位、又出現新的命中≥8股票就買進補位，並把每檔調成新的平分比例，**非檢查日不賣**。每月11日、26日（遇假日順延）是檢查日：只留命中≥8前5檔，其他賣掉；**但仍標 🚀進攻 的持股續抱，之後 🚀進攻 標籤一消失就隔天賣；🚀進攻續抱股也佔名額，持股一律最多5檔**（2026-11-19 十年回測：年化 153→155.5%、回撤 −34.9→−33.9%）。「🔄 🔥B方案換股檢查」會直接列出該賣、該買和現金比例，按「套用換股」更新清單4。**大盤5日跌超過5%：當天不買新股（續抱、賣出照常，空位先放現金）**。**個股停損：從買進價跌超過15%、而且當天沒標 🚀進攻 → 賣出，空位照常補，到下個檢查日前不再買回**（2026-11-19 十年回測：年化 155.5→160.8%，樣本外 126→136%，回撤不變；跌停賣不掉時實際效果會打折）。（2026-11-08 回測：比每20日全換年化多約 +5～+15 個百分點、換股次數差不多；2022 空頭約少1點；改成只買10檔回撤變深、報酬沒變好）\n5. **📍 每天／每週檢查**　跑批次分析看「📋 大盤指引」的 🛡️ 回撤風險與「📅 近60日回撤訊號紀錄」，以及本月建議裡的 📍 組合報酬監控（累計、對大盤超額）。')
+        st.markdown('1. **🔮 更新大盤評分卡（每月一次）**　「🔮 大盤預測」按「執行大盤預測回測」。持股偏好預設「報酬優先」，減碼規則由評分卡依16年回測自動挑。\n2. **📦 選出本月20檔**　左側「🌐 全市場分批自動跑」選上市、上櫃或上市＋上櫃 → 開始 → 「📦 本月建議組合」就是全市場前20檔 → 按「📥 主力組合存成我的清單4」開始監控報酬。（也可以手動：清空清單4 → 分批跑、每批按「➕ 累加」→ 載入清單4再跑一次）　選股規則：命中 S 或 W、排除價格弱勢（低波動／近52週低／動能弱）與「只命中S且P/E<12」，🛡️全天候優先，依多方力道取前20檔。\n3. **🔥 買進（2026-11-15 改用B方案）**　「📦 本月建議組合」最上面的「🔥 建議持股」：只買命中 S／W 組合數 ≥8 的股票（「量能區間低檔＋距52週高點≤5%」這類組合合併只算1）（排除最新一季虧損、連2季營業現金流為負），最多5檔，平分資金、單檔上限50%（1檔50%、2檔各50%、3檔各33%、4檔25%、5檔20%），剩下放現金（沒有符合的就全部現金）。按「📥 🔥建議持股存成我的清單4」開始監控。大盤跌破60日線**不減碼**（2026-11-19 十年回測：不減半的報酬÷回撤較好）。實際可成交（收盤後分析、隔天下單）十年年化約 57%、回撤約 −37%；0050 約 24%。**想提高成交率：收盤前（13:20 左右）勾「盤中即時股價」跑分析，跳過已漲停鎖住的，收盤前下單**（回測約 92%）。\n4. **⏳ 補位與換股**　每天（至少每週幾次）跑全市場：有空位、又出現新的命中≥8股票就買進補位，並把每檔調成新的平分比例，**非檢查日不賣**。每月11日、26日（遇假日順延）是檢查日：留命中≥8前5檔，**以及命中數仍≥6的持股**（2026-12-19 續抱門檻：十年回測年化 68→74%、回撤 −42.7→−40.1%），其他賣掉；**但仍標 🚀進攻 的持股續抱，之後 🚀進攻 標籤一消失就隔天賣；🚀進攻續抱股也佔名額，持股一律最多5檔**（2026-11-19 十年回測：年化 153→155.5%、回撤 −34.9→−33.9%）。「🔄 🔥B方案換股檢查」會直接列出該賣、該買和現金比例，按「套用換股」更新清單4。**大盤5日跌超過5%：當天不買新股（續抱、賣出照常，空位先放現金）**。**個股停損：從買進價跌超過15%、而且當天沒標 🚀進攻 → 賣出，空位照常補，到下個檢查日前不再買回**（2026-11-19 十年回測：年化 155.5→160.8%，樣本外 126→136%，回撤不變；跌停賣不掉時實際效果會打折）。（2026-11-08 回測：比每20日全換年化多約 +5～+15 個百分點、換股次數差不多；2022 空頭約少1點；改成只買10檔回撤變深、報酬沒變好）\n5. **📍 每天／每週檢查**　跑批次分析看「📋 大盤指引」的 🛡️ 回撤風險與「📅 近60日回撤訊號紀錄」，以及本月建議裡的 📍 組合報酬監控（累計、對大盤超額）。')
         st.caption('回測三年偏多頭、部分樣本內、有存活者偏差，實際報酬通常會打折；以 📍 組合報酬監控的實際結果為準。')
         return
     results, exf, vpp = B['results'], B['extras'], B['vpp']
@@ -7876,7 +7879,8 @@ def render_batch(st, ss, K):
             _anz = {str(r['stockId']) for r in results} | {str(p['stockId']) for p in (B.get('pool') or [])}
             _ck = check_info((_meta or {}).get('date'), (_trk or {}).get('last') or max((r['bars'].date[-1] for r in results if r.get('bars') is not None), default=''))
             _att = [str(x) for x in df.loc[df['組合型態'] == COMBO_STYLE_ICON['進攻'], '股票']] if '組合型態' in df.columns else []   # 2026-11-19 🚀進攻續抱
-            _rb = pick_rebalance_hot(_meta, list(_ha['股票']) if _ha is not None else [], _anz, bool(_ck and _ck[1]), att_ids=_att, rets=pick_hold_rets(_meta, results), nobuy=_nobuy)   # 2026-11-15 改用 🔥B方案換股
+            _hits = dict(zip(df['股票'].astype(str), df['S+W命中數'])) if 'S+W命中數' in df.columns else {}   # 2026-12-19 續抱門檻用
+            _rb = pick_rebalance_hot(_meta, list(_ha['股票']) if _ha is not None else [], _anz, bool(_ck and _ck[1]), att_ids=_att, rets=pick_hold_rets(_meta, results), nobuy=_nobuy, hits=_hits)   # 2026-11-15 改用 🔥B方案換股
             if _rb:
                 _nmap = {str(r['stockId']): r.get('name', '') for r in results}
                 st.markdown(pick_rebalance_hot_text(_rb, _nmap, _ck, _half))
