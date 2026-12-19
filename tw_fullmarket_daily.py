@@ -104,19 +104,24 @@ def cleanup(keep_days=10):
             pass
 
 
-def check_day_info(d):
-    """B方案檢查日：每月 6 日、21 日（2026-12-19 起，跟 App CHECK_DAYS 同步；遇假日順延到之後第一個交易日；這裡用平日近似）"""
-    prev = d - dt.timedelta(days=1)
-    while prev.weekday() >= 5:
-        prev -= dt.timedelta(days=1)
+PREV_TD = {}   # 2026-12-19 {分析日: 前一個交易日}（從加權指數日線取，處理平日休市，例如春節、颱風假）
+
+
+def check_day_info(d, prev=None):
+    """B方案檢查日：每月 CHECK_DAYS（2026-12-19 起 5 日、20 日，跟 App 同步）；遇假日順延到之後第一個交易日。
+    prev＝前一個交易日（有加權指數日線就用真的交易日，避免檢查日剛好平日休市被跳過；沒有就用前一個平日近似）"""
+    if prev is None:
+        prev = d - dt.timedelta(days=1)
+        while prev.weekday() >= 5:
+            prev -= dt.timedelta(days=1)
     for k in U.CHECK_DAYS:
-        t = d.replace(day=k)
-        if prev < t <= d:
-            return True, f'今天是檢查日（{k} 日）：留命中≥8 前5檔、命中數仍≥{U.HOT_KEEP} 的持股，其他賣掉（仍標 🚀進攻 的續抱）'
-    nxt = [d.replace(day=k) for k in U.CHECK_DAYS if d.replace(day=k) > d]
+        for base in {d.replace(day=1), prev.replace(day=1)}:   # 前一交易日可能在上個月（例如月初連假）
+            t = base.replace(day=k)
+            if prev < t <= d:
+                return True, f'今天是檢查日（{k} 日{"，假日順延" if t != d else ""}）：留命中≥8 前5檔、命中數仍≥{U.HOT_KEEP} 的持股，其他賣掉（仍標 🚀進攻 的續抱）'
+    nxt = sorted(d.replace(day=k) for k in U.CHECK_DAYS if d.replace(day=k) > d)
     if not nxt:
-        nm = (d.replace(day=28) + dt.timedelta(days=4)).replace(day=U.CHECK_DAYS[0])
-        nxt = [nm]
+        nxt = [(d.replace(day=28) + dt.timedelta(days=4)).replace(day=U.CHECK_DAYS[0])]
     return False, f'非檢查日（下次 {nxt[0]:%m/%d}）：只補空位、不賣（停損照常：跌超過 {U.HOT_STOP}% 且沒標 🚀 就賣）'
 
 
@@ -208,7 +213,8 @@ def build_report(cands, pool, K, token, d):
     R['main20'] = pm[[c for c in SHOW if c in pm.columns]] if pm is not None and len(pm) else pd.DataFrame()
     R['cands'] = df[[c for c in SHOW if c in df.columns]] if df is not None and len(df) else pd.DataFrame()
     R['revh'] = safe(lambda: U.rev_high_watch(cands, df), pd.DataFrame(), '營收創新高名單')   # 2026-12-13
-    R['chk'], R['chk_txt'] = check_day_info(dt.date.fromisoformat(d))
+    _pv = PREV_TD.get(d)
+    R['chk'], R['chk_txt'] = check_day_info(dt.date.fromisoformat(d), dt.date.fromisoformat(_pv) if _pv else None)
     safe(lambda: write_bplan(d, df, ha, R), None, 'B方案下單訊號檔')   # 2026-12-16 給永豐 Shioaji 下單工具用
     if n:
         names = '、'.join(f"{r['股票']} {r['名稱']}（命中{U._hitn(r.get('S+W命中數'))}）" for _, r in hp.iterrows())
@@ -310,6 +316,8 @@ def main(argv=None):
     try:
         _bars = U.fetch_price('TAIEX', token, 15)
         last = str(_bars[-1]['date'])[:10] if _bars else ''
+        if _bars and len(_bars) >= 2:
+            PREV_TD[last] = str(_bars[-2]['date'])[:10]
         log(f'FinMind 連線正常，加權指數最新 {last or "（無資料）"}')
     except Exception as ex:  # noqa
         log(f'❌ FinMind 連線失敗：{ex}')
