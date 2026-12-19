@@ -5976,7 +5976,11 @@ def hot_picks(df, k=HOT_N, th=HOT_MIN, excl=None):
     v = pd.to_numeric(main['_vol'], errors='coerce').fillna(1e9) if '_vol' in main.columns else 0
     bm = main['📈飆股型態'].map(book_moon_rank) if '📈飆股型態' in main.columns else 0   # 2026-12-14 同分時講義有效飆股型態優先
     ms = main['均線排列'].map({'6線多排': 2, '4線多排': 1}).fillna(0) if '均線排列' in main.columns else 0   # 2026-12-15 再來是 6／4 線多排（講義3-4）
-    allh = main.assign(**{'S+W命中數': h})[h >= th].assign(_v=v, _bm=bm, _ms=ms).sort_values(['S+W命中數', '_bm', '_ms', '_v'], ascending=[False, False, False, True]).drop(columns=['_v', '_bm', '_ms'])
+    # 2026-12-19 同命中數時：三大法人近3月買超≥6250張（2分）、20日均成交金額≥20億（1分）優先。十年回測（換股檢查日錯開5組平均）：
+    #   年化 74.1→79.2%、回撤 −40.1→−38.9%，2017–21／2022–26 兩段都較好；命中≥8 平均每天只有約2檔，只有 9% 的天數需要取捨
+    _num = lambda c: pd.to_numeric(main[c], errors='coerce') if c in main.columns else pd.Series(np.nan, index=main.index)
+    ib = (_num('_inst3m') >= HOT_INST_MIN).astype(int) * 2 + (_num('_amt20') >= HOT_AMT_MIN).astype(int)
+    allh = main.assign(**{'S+W命中數': h})[h >= th].assign(_v=v, _ib=ib, _bm=bm, _ms=ms).sort_values(['S+W命中數', '_ib', '_bm', '_ms', '_v'], ascending=[False, False, False, False, True]).drop(columns=['_v', '_ib', '_bm', '_ms'])
     if excl:
         allh = allh[~allh['股票'].astype(str).isin(set(map(str, excl)))]
     return allh.head(k), allh
@@ -6003,6 +6007,8 @@ def taiex_r5(token, cache):
     return cache[k]
 
 
+HOT_INST_MIN = 6.25e6   # 2026-12-19 B方案同分排序：三大法人近3月買超（股）≥6250張優先
+HOT_AMT_MIN = 20        # 2026-12-19 B方案同分排序：20日均成交金額（億）≥20 優先
 HOT_KEEP = 6    # 2026-12-19 B方案檢查日續抱門檻：掉出前5、但命中數仍 ≥6 的持股續抱（命中<6 才賣）。十年回測（換股檢查日錯開5組取平均）：年化 68.0→74.1%、回撤 −42.7→−40.1%、換手少約5%；目前 11／26 日這組 56.6→61.2%
 HOT_STOP = 15   # 2026-11-19 B方案個股停損：從買進價跌超過 15%（但當天仍標 🚀進攻 就續抱）→ 賣出、空位照常補；到下個檢查日前不再買回
 
@@ -6226,6 +6232,8 @@ def summary_frame(results, extras_flags, K, live=None):
         rec['🎯高勝率'] = '🎯' + '／'.join(stable_win_hits(_rw)) if stable_win_hits(_rw) else ''   # 2026-11-09
         rec['S+W命中數'] = sw_hit_count(ms, mw, K)   # 2026-11-09 ⭐精選5 用；2026-11-18 量能低檔＋近高點家族只算1
         rec['_vol'] = _rw.get('vol60') if isnum(_rw.get('vol60')) else None
+        rec['_inst3m'] = _rw.get('inst3m') if isnum(_rw.get('inst3m')) else None   # 2026-12-19 B方案同分排序用
+        rec['_amt20'] = _rw.get('amt20') if isnum(_rw.get('amt20')) else None
         rec['_b60'] = _rw.get('benchmarkAbove60')
         rec['全天候'] = '🛡️' if any(K['STOCK_PICK_COMBOS'][i] in ALL_WEATHER_COMBOS for i in ms) else ''
         _pw = price_warn_tags(_rw, r.get('stockId'), K.get('TPEX_LIST'))
@@ -7298,7 +7306,7 @@ def parse_stocks(txt):
     return [s.strip() for s in re.split(r'[\n,，、\s]+', txt or '') if s.strip()]
 
 
-APP_VERSION = '2026-12-19 B方案檢查日續抱門檻：命中仍≥6 的持股續抱'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
+APP_VERSION = '2026-12-19b B方案同命中數時：法人3月買超多、成交金額大優先'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
 
 CSS = """
 <style>
