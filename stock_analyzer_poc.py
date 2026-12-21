@@ -1490,6 +1490,7 @@ def build_flag_row(b: Bars, e, bm, pc: PatternCache, vp_params=None, extras=None
         goldenCrossRecent=int(sig['goldenCrossRecent']),
         kdjGoldenCrossRecent=int(sig['kdjGoldenCrossRecent']), kdjDeathCrossRecent=int(sig['kdjDeathCrossRecent']),
         relStrength20=rs, volRatio=vr, volRangePos=vrp, volTrend=vt,
+        ret60=(round((b.close[e] / b.close[e - 60] - 1) * 100, 2) if e >= 60 and b.close[e - 60] else None),   # 2026-12-21 近60日漲跌%（日報算「台積電比全市場平均多漲」）
         vpPocPrice=vps['pocPrice'],
         benchmarkAbove20=None if a20 is None else int(a20), benchmarkAbove60=None if a60 is None else int(a60),
         patternFormed=int(pt['anyFormed']), patternBreakout=int(pt['anyBreakout']),
@@ -7330,7 +7331,7 @@ def parse_stocks(txt):
     return [s.strip() for s in re.split(r'[\n,，、\s]+', txt or '') if s.strip()]
 
 
-APP_VERSION = '2026-12-21d 短線副策略建議配置改 B方案50%＋短線50%（註解）'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
+APP_VERSION = '2026-12-21e 加 ret60（近60日漲跌%）欄位，日報顯示台積電比全市場平均多漲'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
 
 CSS = """
 <style>

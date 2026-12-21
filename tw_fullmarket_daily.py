@@ -309,6 +309,12 @@ def build_report(cands, pool, K, token, d):
     _ids = [str(x) for x in (ha['股票'] if ha is not None and len(ha) else [])]
     R['alert_hot'] = [f"{x} {al[x]['txt']}" for x in _ids if x in al]
     R['vq_hot'] = [f"{r['股票']} {r.get('名稱', '')}（量比 {r.get('量比')}）" for _, r in (ha.iterrows() if ha is not None and len(ha) else []) if r.get('🫧量縮未多排') == '🫧']   # 2026-12-21
+    try:   # 2026-12-21 背景資訊：台積電近60日比全市場平均多漲（不影響買賣）
+        _r60 = {str(x.get('stockId')): (x.get('row') or {}).get('ret60') for x in list(pool) + list(cands)}
+        _v = [v for v in _r60.values() if isinstance(v, (int, float)) and abs(v) < 500]
+        R['tsmc_gap'] = (_r60.get('2330') - sum(_v) / len(_v), _r60.get('2330'), sum(_v) / len(_v), len(_v)) if isinstance(_r60.get('2330'), (int, float)) and len(_v) > 100 else None
+    except Exception as ex:  # noqa
+        R['tsmc_gap'] = None
     R['ma20_hot'] = [f"{r['股票']} {r.get('名稱', '')} {r['月線位置']}" for _, r in (ha.iterrows() if ha is not None and len(ha) else []) if str(r.get('月線位置', '')).startswith('🟢')]   # 2026-12-21
     _pv = PREV_TD.get(d)
     R['chk'], R['chk_txt'] = check_day_info(dt.date.fromisoformat(d), dt.date.fromisoformat(_pv) if _pv else None)
@@ -344,6 +350,11 @@ def html_report(R):
         s += "<p style='color:#888'>（注意／處置股資料部分抓取失敗：" + '；'.join(R['alert_err'])[:200] + '）</p>'
     if R.get('ma20_hot'):   # 2026-12-21
         s += "<p>🟢 命中≥8 且在月線下（急跌後反轉，2017–2026 共124筆：20日平均 +17～26%、勝率 85～95%，樣本少、多在大跌後出現）：" + '；'.join(R['ma20_hot']) + "</p>"
+    if R.get('tsmc_gap'):   # 2026-12-21
+        g, t, m, n = R['tsmc_gap']
+        s += (f"<p>📐 台積電近60日 {t:+.1f}%、全市場平均 {m:+.1f}%（{n} 檔）→ 台積電多漲 <b>{g:+.1f}%</b>"
+              + ("（台積電明顯領先，B方案可能暫時落後大盤）" if g > 14 else "") +
+              "<br><span style='color:#888'>只當背景資訊：回測 2015～2026 用這個數字減碼 B方案反而更差（台積電強時 B方案有時落後、有時大贏），配置維持 B方案50%＋短線50%</span></p>")
     if R.get('vq_hot'):   # 2026-12-21
         s += "<p>🫧 命中≥8 裡「量縮（量比<0.87）、還沒形成多頭排列（收盤>5>20>60日線）」：" + '；'.join(R['vq_hot']) + "<br><span style='color:#888'>2017–2026 回測 200 筆：20日中位數 +12.3%、勝率 75%、跌超過15% 只有 9%（多集中在 2026，只當參考；B方案規則不變，同分或想多買一檔時可優先考慮）</span></p>"
     s += '<h3>🔥 建議持股（B方案）</h3>' + tb(R['hot'])
