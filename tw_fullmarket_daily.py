@@ -257,7 +257,10 @@ def write_bplan(d, df, ha, R):
                hot_n=U.HOT_N, hot_min=U.HOT_MIN, hot_cap=U.HOT_CAP, hot_stop=U.HOT_STOP,
                hot=hot, att=att, analyzed=[str(x) for x in (df['股票'] if df is not None and len(df) else [])],
                names={k: nm.get(k, '') for k in set(hot) | set(att) | set(hits)}, price={k: px[k] for k in set(hot) | set(att) | set(hits) if k in px},
-               alerts=R.get('alerts') or {})   # 2026-12-20 注意股／處置股
+               alerts=R.get('alerts') or {},   # 2026-12-20 注意股／處置股
+               short=R.get('short_ids') or [], short_min=U.SHORT_MIN, short_hold=U.SHORT_HOLD, short_n=U.SHORT_N, short_slots=U.SHORT_SLOTS)   # 2026-12-21 ⚡短線
+    _ex = set(out['short']) - set(out['names'])
+    out['names'].update({k: nm.get(k, '') for k in _ex}); out['price'].update({k: px[k] for k in _ex if k in px})
     with open(os.path.join(STATE, f'bplan_{d}.json'), 'w', encoding='utf-8') as f:
         json.dump(out, f, ensure_ascii=False)
 
@@ -268,6 +271,7 @@ def build_report(cands, pool, K, token, d):
     ml = safe(lambda: U.market_panel_lines(pool + cands, K)[0], [], '大盤溫度計')
     R['market'] = [str(x).replace('**', '') for x in ml]
     hp = ha = None
+    ex = set()
     if df is not None and len(df):
         hp, ha = safe(lambda: U.hot_picks(df), (None, None), '🔥B方案')
         if ha is not None and len(ha):
@@ -275,6 +279,11 @@ def build_report(cands, pool, K, token, d):
             if ex:
                 hp, ha = U.hot_picks(df, excl=ex)
                 R['excl'] = '、'.join(sorted(ex))
+    sp = None   # 2026-12-21 ⚡短線副策略：命中≥10 前5檔（同樣排除 EPS／現金流不合格）
+    if df is not None and len(df):
+        sp = safe(lambda: U.hot_picks(df, k=U.SHORT_N, th=U.SHORT_MIN, excl=ex or None)[0], None, '⚡短線')
+    R['short'] = sp[[c for c in SHOW if c in sp.columns]] if sp is not None and len(sp) else pd.DataFrame()
+    R['short_ids'] = [str(x) for x in sp['股票']] if sp is not None and len(sp) else []
     r5 = safe(lambda: U.taiex_r5(token, {}), None, '加權指數5日')
     R['nobuy'] = r5 is not None and r5 <= -U.HOT_MKT_DROP
     R['r5'] = r5
@@ -295,7 +304,7 @@ def build_report(cands, pool, K, token, d):
         t = t.copy()
         t.insert(2 if '名稱' in t.columns else 1, '注意／處置', t['股票'].astype(str).map(lambda x: al.get(x, {}).get('txt', '')))
         return t
-    for k in ('hot', 'main20', 'cands'):
+    for k in ('hot', 'short', 'main20', 'cands'):
         R[k] = _tag(R[k])
     _ids = [str(x) for x in (ha['股票'] if ha is not None and len(ha) else [])]
     R['alert_hot'] = [f"{x} {al[x]['txt']}" for x in _ids if x in al]
@@ -312,6 +321,7 @@ def build_report(cands, pool, K, token, d):
         R['hot_txt'] = ''
     if R['nobuy']:
         R['head'] += '｜⛔ 大盤5日急跌，今天不買新股'
+    R['head'] += f"｜⚡短線 {len(R.get('short_ids') or [])} 檔"   # 2026-12-21
     return R
 
 
@@ -334,6 +344,9 @@ def html_report(R):
     if R.get('ma20_hot'):   # 2026-12-21
         s += "<p>🟢 命中≥8 且在月線下（急跌後反轉，2017–2026 共124筆：20日平均 +17～26%、勝率 85～95%，樣本少、多在大跌後出現）：" + '；'.join(R['ma20_hot']) + "</p>"
     s += '<h3>🔥 建議持股（B方案）</h3>' + tb(R['hot'])
+    s += (f"<h3>⚡ 短線副策略（命中≥{U.SHORT_MIN}：明天收盤買、持有{U.SHORT_HOLD}個交易日後收盤賣）</h3>"
+          f"<p style='color:#888'>建議資金：B方案 70%、短線 30%；短線資金分 {U.SHORT_SLOTS} 份，每天用 1 份平分買下表（最多 {U.SHORT_N} 檔），沒有就那份放現金；"
+          "同一檔若已在 B方案持股也照買（兩邊分開計）。回測 2016～2026：短線單獨年化約 50%、回撤約 −21%；B方案70%＋短線30% 約 76%／−31%</p>") + tb(R.get('short'))
     s += '<h3>📈 營收創24個月新高觀察名單（依多方力道；B方案空手時參考，不是買進訊號）</h3>' + tb(R.get('revh'))
     s += '<h3>大盤溫度計</h3><p>' + '<br>'.join(R['market']) + '</p>'
     s += '<h3>📦 本月建議組合（主力）</h3>' + tb(R['main20'])
