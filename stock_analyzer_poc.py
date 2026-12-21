@@ -6208,6 +6208,11 @@ def summary_frame(results, extras_flags, K, live=None):
         _kb = kbar_info(b, e)   # 2026-12-15 講義第2章
         rec['今日K棒'] = _kb['label']
         rec['均線排列'] = MA_STACK_LABEL.get(_kb['flags'].get('maStack', 0), '')   # 2026-12-15 講義3-4
+        _vr = r['row'].get('volRatio')   # 2026-12-21 量比＝當日量／20日均量；量縮(<0.87)＋還沒「收盤>5>20>60日線」多排：命中≥8 回測 20日中位 +12.3%、勝率 75%（200筆，只當提醒、不改B方案）
+        rec['量比'] = round(float(_vr), 2) if isnum(_vr) else None
+        _m = (b.ma5[e], b.ma20[e], b.ma60[e])
+        _al = None not in _m and b.close[e] > _m[0] > _m[1] > _m[2]
+        rec['🫧量縮未多排'] = '🫧' if isnum(_vr) and _vr < 0.87 and None not in _m and not _al else ''
         rec['🐇等待'] = wait_tags(b, e, pt)   # 2026-12-15 講義5-6 獵兔計畫
         rec['⚠️K線警示'] = '；'.join(_kb['warn'] + _kb['note'])
         rec['⚡短線'] = short_hits(r['row'], rec.get('漲跌幅%'))   # 2026-12-14
@@ -7325,7 +7330,7 @@ def parse_stocks(txt):
     return [s.strip() for s in re.split(r'[\n,，、\s]+', txt or '') if s.strip()]
 
 
-APP_VERSION = '2026-12-21b 加⚡短線副策略常數（命中≥10 持有10日，日報／永豐工具用）'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
+APP_VERSION = '2026-12-21c 加「量比」與「🫧量縮未多排」提醒欄'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
 
 CSS = """
 <style>
@@ -7839,7 +7844,7 @@ def render_batch(st, ss, K):
                        '組合層級規則回測（上市＋上櫃三年）：「組合自高點回落≥10～20%降到50%持股」「大盤跌破60日線只取前10檔」都比原本差，不採用；'
                        '「大盤跌破60日線持股50%」夏普持平、回撤少約3個百分點，已包含在大盤指引的 🛡️ 回撤風險裡。'
                        '**換股：每月5日、20日檢查（遇假日順延），還在本月建議清單（不必前20）就續抱、掉出清單才賣**（2026-11-08 回測比每20日全換年化多約 +5～+15 個百分點；只買10檔回撤變深、不建議）；**不設固定停損**（台股上櫃：抱20日 +4.5%／筆，停損−8% 只剩 +3.5%、停利+20% +2.6%、移動停損10% +3.0%；美股結論相同）。')
-            _cols = [c for c in ('精選', '建議權重(命中)', '建議權重(命中×低波動)', '全天候', '🎯高勝率', '⚠️高回撤', 'S+W命中數', '類股', '股票', '名稱', '股價', '月線位置', '多方力道', '選股型命中', '回測高勝率命中', '組合型態', '大盤適用', '籌碼訊號', '價格訊號') if c in df.columns]
+            _cols = [c for c in ('精選', '建議權重(命中)', '建議權重(命中×低波動)', '全天候', '🎯高勝率', '⚠️高回撤', 'S+W命中數', '類股', '股票', '名稱', '股價', '月線位置', '量比', '🫧量縮未多排', '多方力道', '選股型命中', '回測高勝率命中', '組合型態', '大盤適用', '籌碼訊號', '價格訊號') if c in df.columns]
             _a, _b = st.columns(2)
             _star = _pm[_pm['精選'] == '⭐']
             _b60m = pd.to_numeric(_pm['_b60'], errors='coerce').mean() if '_b60' in _pm.columns else float('nan')
