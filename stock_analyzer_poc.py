@@ -68,6 +68,14 @@ def isnum(v):
 #  K 棒資料 + 技術指標（全部是「因果」算法：第 i 根的值只用到第 i 根以前的資料，
 #  所以回測時整條序列算一次，任何評估點直接取用，不會偷看未來）
 # ────────────────────────────────────────────────────────────────────
+TW_LIMIT_CHANGE = '2015-06-01'   # 2026-12-20 台股漲跌幅 2015-06-01 起由 7% 放寬到 10%
+
+
+def tw_limit_up(ds):
+    """該日期的「漲停」門檻（報酬率）：2015-06-01 以前 6.5%（7% 漲停扣跳動單位誤差），之後 9.5%"""
+    return 0.095 if str(ds)[:10] >= TW_LIMIT_CHANGE else 0.065
+
+
 class Bars:
     __slots__ = ('date', 'open', 'high', 'low', 'close', 'volume', 'n',
                  'ma5', 'ma10', 'ma20', 'ma60', 'macd', 'macdSig', 'macdHist', 'rsi',
@@ -1202,7 +1210,7 @@ def tech_extras(b, e):
     if e >= 10 and b.ma60[e] and b.ma60[e - 10]:
         out['pullMa60'] = int(b.ma60[e] > b.ma60[e - 10] and abs(b.close[e] / b.ma60[e] - 1) <= 0.03)
     if e >= 3:
-        out['limitUp3'] = int(any(b.close[j - 1] > 0 and b.close[j] / b.close[j - 1] - 1 >= 0.095 for j in range(e - 2, e + 1)))
+        out['limitUp3'] = int(any(b.close[j - 1] > 0 and b.close[j] / b.close[j - 1] - 1 >= tw_limit_up(b.date[j]) for j in range(e - 2, e + 1)))   # 2026-12-20 2015-06 以前漲停 7%
     if e >= 5 and b.close[e - 5]:
         out['drop5'] = (b.close[e] / b.close[e - 5] - 1) * 100
     if e >= 6:
@@ -1219,6 +1227,8 @@ def tech_extras(b, e):
     if e >= 20:
         rr = [b.close[j] / b.close[j - 1] - 1 for j in range(e - 19, e + 1) if b.close[j - 1] > 0]
         out['maxRet20'] = max(rr) * 100 if rr else None
+        if out['maxRet20'] is not None and tw_limit_up(b.date[e]) < 0.095:   # 2026-12-20 2015-06 以前：換算成 10% 漲跌幅的尺度（6.5% ≈ 9.5%），讓「近20日曾單日大漲≥9.5%」也代表漲停
+            out['maxRet20'] *= 0.095 / 0.065
         out['amt20'] = sum(b.close[j] * b.volume[j] for j in range(e - 19, e + 1)) / 20 / 1e8
     if e >= 249:
         mn = min(b.low[e - 249:e + 1])
@@ -1377,9 +1387,10 @@ def kbar_info(b, e, limit=KBAR_LIMIT):
         tt = kbar_turn_type(b, e)
         if tt == '鎚子線' and hiZ:
             tt = '吊人線'
-        if limit and chg <= -9.5:
+        _lp = tw_limit_up(b.date[e]) * 100   # 2026-12-20 2015-06 以前 7% 漲跌幅
+        if limit and chg <= -_lp:
             tt = '跌停'
-        elif limit and chg >= 9.5:
+        elif limit and chg >= _lp:
             tt = '漲停'
         zone = '高檔' if hiZ else '低檔' if loZ else ''
         out['label'] = f'{g} {bd:+.1f}%' + (f'｜{zone}{tt}' if tt and zone else (f'｜{tt}' if tt else '')) + ('｜大量' if _kb_bigvol(b, e) else '')
@@ -3413,7 +3424,9 @@ BT_SEG_OPTIONS = (['自訂月數'] + [f'三年分六段・第{i + 1}段（{i * 6
                   # 2026-11-05 加測 2022 空頭：第7～10段＝3～5年前（約 2021-11～2023-11），驗證本月建議組合＋回撤減碼在真正空頭的回撤
                   + [f'加測2022空頭・第{i + 1}段（{i * 6}～{i * 6 + 6}個月前）' for i in range(6, 10)]
                   # 2026-11-12 十年回測：第11～20段＝5～10年前（約 2016-11～2021-11，含 2018 貿易戰、2020 疫情崩盤與 2020～21 大多頭）
-                  + [f'十年回測・第{i + 1}段（{i * 6}～{i * 6 + 6}個月前）' for i in range(10, 20)])
+                  + [f'十年回測・第{i + 1}段（{i * 6}～{i * 6 + 6}個月前）' for i in range(10, 20)]
+                  # 2026-12-20 二十年回測：第21～38段＝10～19年前（約 2008-03～2017-02，含 2008 金融海嘯、2011 歐債、2015 股災）；2015-06 以前漲跌幅 7%，漲停門檻自動改 6.5%
+                  + [f'二十年回測・第{i + 1}段（{i * 6}～{i * 6 + 6}個月前）' for i in range(20, 38)])
 
 EXIT_KEYS = ('mdd20', 'mfu20', 'ret60d', 'xStop8', 'xTp20', 'xSt8Tp20', 'xTrail10')
 
@@ -6235,6 +6248,8 @@ def summary_frame(results, extras_flags, K, live=None):
         rec['_inst3m'] = _rw.get('inst3m') if isnum(_rw.get('inst3m')) else None   # 2026-12-19 B方案同分排序用
         rec['_amt20'] = _rw.get('amt20') if isnum(_rw.get('amt20')) else None
         rec['_b60'] = _rw.get('benchmarkAbove60')
+        _b20 = _rw.get('bias20')   # 2026-12-21 月線位置：命中≥8 在月線下（2017–2026 共124筆）20日平均 +17～26%、勝率 85～95%，標🟢
+        rec['月線位置'] = '' if not isnum(_b20) else (f"🟢月線下{abs(_b20):.0f}%" + ('反轉' if rec['S+W命中數'] >= HOT_MIN else '') if _b20 < 0 else f"月線上{_b20:.0f}%")
         rec['全天候'] = '🛡️' if any(K['STOCK_PICK_COMBOS'][i] in ALL_WEATHER_COMBOS for i in ms) else ''
         _pw = price_warn_tags(_rw, r.get('stockId'), K.get('TPEX_LIST'))
         rec['價格訊號'] = ' '.join(_pw)
@@ -7306,7 +7321,7 @@ def parse_stocks(txt):
     return [s.strip() for s in re.split(r'[\n,，、\s]+', txt or '') if s.strip()]
 
 
-APP_VERSION = '2026-12-19d B方案檢查日改每月5日、20日'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
+APP_VERSION = '2026-12-21 加「月線位置」欄，命中≥8 在月線下標🟢月線下反轉'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
 
 CSS = """
 <style>
@@ -7435,7 +7450,7 @@ def main():
         bt_univ = st.selectbox('回測股票池', ['上市清單', '上櫃清單', '上市+上櫃', '目前輸入框清單'], key='bt_univ')
         bt_seg = st.selectbox('回測期間', BT_SEG_OPTIONS, key='bt_seg',
                               help='三年一次跑完資料量太大（容易記憶體不足當掉），改成分六次：每次跑半年，各自下載原始紀錄檔，最後六個檔一起載入合併分析。'
-                                   '第7～10段（3～5年前）是加測 2022 空頭用；第11～20段（5～10年前）是十年回測用')
+                                   '第7～10段（3～5年前）是加測 2022 空頭用；第11～20段（5～10年前）是十年回測用；第21～38段（10～19年前，約 2008～2016）是二十年回測（樣本外驗證）用')
         if bt_seg == BT_SEG_OPTIONS[0]:
             bt_months = st.number_input('回測天數（月）', 1, 36, 3, 1, key='bt_months')
             bt_off = 0
@@ -7448,6 +7463,9 @@ def main():
                        + ('　⚠️ 第11～20段（約 2016-11～2021-11，含 2018 貿易戰、2020 疫情崩盤）是十年回測用：存活者偏差更大（期間下市的股票不在裡面），'
                           '股價歷史要抓更久、API 次數較多，記憶體不足時把選項分兩次跑（月營收一次；財報品質＋三大法人＋本益比一次），檔案一起載入會自動合併。'
                           '大盤評分卡沒涵蓋到的日期，大盤回撤訊號欄會是空的（不影響個股分析）。' if bt_off >= 60 else '')
+                       + ('　⚠️ 第21～38段（約 2008-03～2017-02）是二十年回測（樣本外驗證）用：存活者偏差最大（這段期間下市的股票都不在裡面，結果會偏樂觀）；'
+                          '2015-06-01 以前漲跌幅只有 7%，「近3日漲停」改用單日漲 ≥6.5% 判斷；三大法人資料約 2005 年起、資產負債表約 2011 年底起，更早的相關欄位會是空的。'
+                          '建議先跑第21～24段（約 2015-02～2017-02，第24段前半是 7% 漲跌幅）。' if bt_off >= 120 else '')
                        + '　每筆紀錄會附上當天的大盤回撤訊號（需要先建立🔮大盤評分卡；多抓約8次API），用來模擬「減碼＋選股」。')
         bt_div = st.checkbox('📈 近3月YoY乖離度＋月營收（股價歷史要抓超過1年；🛡️全天候 S1／S2 等營收組合要用，務必勾）', value=True, key='bt_div')   # 2026-11-08 預設改勾：沒勾時月營收相關的 S／W 組合全部無法回測
         bt_inst = st.checkbox('🏦 三大法人買賣超（近3月）', key='bt_inst')
@@ -7817,7 +7835,7 @@ def render_batch(st, ss, K):
                        '組合層級規則回測（上市＋上櫃三年）：「組合自高點回落≥10～20%降到50%持股」「大盤跌破60日線只取前10檔」都比原本差，不採用；'
                        '「大盤跌破60日線持股50%」夏普持平、回撤少約3個百分點，已包含在大盤指引的 🛡️ 回撤風險裡。'
                        '**換股：每月5日、20日檢查（遇假日順延），還在本月建議清單（不必前20）就續抱、掉出清單才賣**（2026-11-08 回測比每20日全換年化多約 +5～+15 個百分點；只買10檔回撤變深、不建議）；**不設固定停損**（台股上櫃：抱20日 +4.5%／筆，停損−8% 只剩 +3.5%、停利+20% +2.6%、移動停損10% +3.0%；美股結論相同）。')
-            _cols = [c for c in ('精選', '建議權重(命中)', '建議權重(命中×低波動)', '全天候', '🎯高勝率', '⚠️高回撤', 'S+W命中數', '類股', '股票', '名稱', '股價', '多方力道', '選股型命中', '回測高勝率命中', '組合型態', '大盤適用', '籌碼訊號', '價格訊號') if c in df.columns]
+            _cols = [c for c in ('精選', '建議權重(命中)', '建議權重(命中×低波動)', '全天候', '🎯高勝率', '⚠️高回撤', 'S+W命中數', '類股', '股票', '名稱', '股價', '月線位置', '多方力道', '選股型命中', '回測高勝率命中', '組合型態', '大盤適用', '籌碼訊號', '價格訊號') if c in df.columns]
             _a, _b = st.columns(2)
             _star = _pm[_pm['精選'] == '⭐']
             _b60m = pd.to_numeric(_pm['_b60'], errors='coerce').mean() if '_b60' in _pm.columns else float('nan')

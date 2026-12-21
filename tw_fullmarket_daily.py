@@ -167,7 +167,79 @@ def safe(fn, default=None, tag=''):
 
 
 ERRS = []
-SHOW = ['精選', 'S+W命中數', '全天候', '🎯高勝率', '⚠️高回撤', '類股', '股票', '名稱', '股價', '多方力道', '組合型態', '型態確認', '今日K棒', '均線排列', '⚠️K線警示', '🐇等待', '📈飆股型態', '趨勢（朱）', '⚡短線', '🎯大漲機率']   # 2026-12-13 加型態確認；12-14 加⚡短線、📈飆股型態
+SHOW = ['精選', 'S+W命中數', '全天候', '🎯高勝率', '⚠️高回撤', '類股', '股票', '名稱', '股價', '月線位置', '多方力道', '組合型態', '型態確認', '今日K棒', '均線排列', '⚠️K線警示', '🐇等待', '📈飆股型態', '趨勢（朱）', '⚡短線', '🎯大漲機率']   # 2026-12-13 加型態確認；12-14 加⚡短線、📈飆股型態
+
+
+def _roc_date(x):
+    """'115/12/18'、'1151218' → date"""
+    t = re.sub(r'[^0-9]', '', str(x))
+    if len(t) != 7:
+        return None
+    try:
+        return dt.date(int(t[:3]) + 1911, int(t[3:5]), int(t[5:7]))
+    except ValueError:
+        return None
+
+
+def fetch_alerts(d):
+    """2026-12-20 注意股／處置股：證交所 OpenAPI＋櫃買中心公告（GitHub 上 www.twse.com.tw 連不到，上市只能用 openapi）
+    回傳 {代號: dict(lv='處置'|'可能處置'|'注意', n=第幾次, txt=標籤)}，只標「下一個交易日還在處置期間（或剛公布、明天開始）」的處置股"""
+    import requests
+    D = dt.date.fromisoformat(d)
+    nxt = D + dt.timedelta(days=1)
+    H = {'User-Agent': 'Mozilla/5.0'}
+    rank = {'注意': 1, '可能處置': 2, '處置': 3}
+    out, err = {}, []
+
+    def put(code, lv, n, txt):
+        code = str(code).strip()
+        if code and (code not in out or rank[lv] > rank[out[code]['lv']]):
+            out[code] = dict(lv=lv, n=n, txt=txt)
+
+    def disp(code, period, meas):
+        ps = re.split(r'[~～]', str(period))
+        a, b = _roc_date(ps[0]), _roc_date(ps[-1])
+        if b and b >= nxt:
+            n = 2 if ('第二' in str(meas) or '再次' in str(meas)) else 1
+            put(code, '處置', n, f"⛔處置{'（第二次，所有委託要預收款券）' if n == 2 else '（第一次）'} {a:%m/%d}～{b:%m/%d}" if a else '⛔處置')
+
+    def tpex(kind, a, b):
+        u = f'https://www.tpex.org.tw/www/zh-tw/bulletin/{kind}?startDate={a:%Y/%m/%d}&endDate={b:%Y/%m/%d}&response=json'
+        t = requests.get(u, timeout=30, headers=H).json()['tables'][0]
+        f = {k: i for i, k in enumerate(t['fields'])}
+        return f, t['data']
+    try:   # 上市處置
+        for x in requests.get('https://openapi.twse.com.tw/v1/announcement/punish', timeout=30, headers=H).json():
+            disp(x.get('Code'), x.get('DispositionPeriod', ''), x.get('DispositionMeasures', ''))
+    except Exception as e:  # noqa: BLE001
+        err.append(f'上市處置：{e}')
+    try:   # 上櫃處置
+        f, rows = tpex('disposal', D - dt.timedelta(days=20), D + dt.timedelta(days=5))
+        for r in rows:
+            disp(r[f['證券代號']], r[f['處置起訖時間']], r[f.get('處置措施', 0)])
+    except Exception as e:  # noqa: BLE001
+        err.append(f'上櫃處置：{e}')
+    try:   # 上市注意（OpenAPI 只有最新一個交易日）
+        for x in requests.get('https://openapi.twse.com.tw/v1/announcement/notice', timeout=30, headers=H).json():
+            if x.get('Code') and _roc_date(x.get('Date')) == D:
+                put(x['Code'], '注意', 1, '⚠️注意股')
+    except Exception as e:  # noqa: BLE001
+        err.append(f'上市注意：{e}')
+    try:   # 上櫃注意
+        f, rows = tpex('attention', D, D)
+        for r in rows:
+            put(r[f['證券代號']], '注意', 1, '⚠️注意股')
+    except Exception as e:  # noqa: BLE001
+        err.append(f'上櫃注意：{e}')
+    try:   # 上櫃：注意累計次數可能達處置標準
+        f, rows = tpex('warning', D, D)
+        for r in rows:
+            put(r[f['證券代號']], '可能處置', 0, '🔶可能被處置（' + str(r[-1])[:40] + '）')
+    except Exception as e:  # noqa: BLE001
+        err.append(f'上櫃可能處置：{e}')
+    for e in err:
+        log('⚠️ 注意／處置股抓取失敗', e)
+    return out, err
 
 
 def write_bplan(d, df, ha, R):
@@ -184,7 +256,8 @@ def write_bplan(d, df, ha, R):
     out = dict(v=2, date=d, hot_keep=U.HOT_KEEP, hits=hits, due=bool(R.get('chk')), nobuy=bool(R.get('nobuy')), r5=R.get('r5'),
                hot_n=U.HOT_N, hot_min=U.HOT_MIN, hot_cap=U.HOT_CAP, hot_stop=U.HOT_STOP,
                hot=hot, att=att, analyzed=[str(x) for x in (df['股票'] if df is not None and len(df) else [])],
-               names={k: nm.get(k, '') for k in set(hot) | set(att) | set(hits)}, price={k: px[k] for k in set(hot) | set(att) | set(hits) if k in px})
+               names={k: nm.get(k, '') for k in set(hot) | set(att) | set(hits)}, price={k: px[k] for k in set(hot) | set(att) | set(hits) if k in px},
+               alerts=R.get('alerts') or {})   # 2026-12-20 注意股／處置股
     with open(os.path.join(STATE, f'bplan_{d}.json'), 'w', encoding='utf-8') as f:
         json.dump(out, f, ensure_ascii=False)
 
@@ -213,6 +286,20 @@ def build_report(cands, pool, K, token, d):
     R['main20'] = pm[[c for c in SHOW if c in pm.columns]] if pm is not None and len(pm) else pd.DataFrame()
     R['cands'] = df[[c for c in SHOW if c in df.columns]] if df is not None and len(df) else pd.DataFrame()
     R['revh'] = safe(lambda: U.rev_high_watch(cands, df), pd.DataFrame(), '營收創新高名單')   # 2026-12-13
+    al, R['alert_err'] = safe(lambda: fetch_alerts(d), ({}, ['抓取失敗']), '注意／處置股')   # 2026-12-20
+    R['alerts'] = al
+
+    def _tag(t):
+        if t is None or not len(t) or '股票' not in t.columns:
+            return t
+        t = t.copy()
+        t.insert(2 if '名稱' in t.columns else 1, '注意／處置', t['股票'].astype(str).map(lambda x: al.get(x, {}).get('txt', '')))
+        return t
+    for k in ('hot', 'main20', 'cands'):
+        R[k] = _tag(R[k])
+    _ids = [str(x) for x in (ha['股票'] if ha is not None and len(ha) else [])]
+    R['alert_hot'] = [f"{x} {al[x]['txt']}" for x in _ids if x in al]
+    R['ma20_hot'] = [f"{r['股票']} {r.get('名稱', '')} {r['月線位置']}" for _, r in (ha.iterrows() if ha is not None and len(ha) else []) if str(r.get('月線位置', '')).startswith('🟢')]   # 2026-12-21
     _pv = PREV_TD.get(d)
     R['chk'], R['chk_txt'] = check_day_info(dt.date.fromisoformat(d), dt.date.fromisoformat(_pv) if _pv else None)
     safe(lambda: write_bplan(d, df, ha, R), None, 'B方案下單訊號檔')   # 2026-12-16 給永豐 Shioaji 下單工具用
@@ -240,6 +327,12 @@ def html_report(R):
     s += f"<p>{R['chk_txt']}<br>{r5}" + (f"（跌超過 {U.HOT_MKT_DROP}%：今天不買新股，續抱／賣出照常）" if R['nobuy'] else '') + '</p>'
     if R.get('excl'):
         s += f"<p>⛔ 已排除（最新季虧損或連2季營業現金流為負）：{R['excl']}</p>"
+    if R.get('alert_hot'):   # 2026-12-20
+        s += "<p>🚨 命中≥8 名單裡的注意／處置股：" + '；'.join(R['alert_hot']) + "<br><span style='color:#888'>處置股照規則買賣，收盤前掛限價單；第二次處置所有委託要先預收款券，第一次處置單筆 10 張或當日累計 30 張以上也要預收</span></p>"
+    if R.get('alert_err'):
+        s += "<p style='color:#888'>（注意／處置股資料部分抓取失敗：" + '；'.join(R['alert_err'])[:200] + '）</p>'
+    if R.get('ma20_hot'):   # 2026-12-21
+        s += "<p>🟢 命中≥8 且在月線下（急跌後反轉，2017–2026 共124筆：20日平均 +17～26%、勝率 85～95%，樣本少、多在大跌後出現）：" + '；'.join(R['ma20_hot']) + "</p>"
     s += '<h3>🔥 建議持股（B方案）</h3>' + tb(R['hot'])
     s += '<h3>📈 營收創24個月新高觀察名單（依多方力道；B方案空手時參考，不是買進訊號）</h3>' + tb(R.get('revh'))
     s += '<h3>大盤溫度計</h3><p>' + '<br>'.join(R['market']) + '</p>'
