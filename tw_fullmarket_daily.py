@@ -283,7 +283,7 @@ def build_report(cands, pool, K, token, d):
     if df is not None and len(df):
         sp = safe(lambda: U.hot_picks(df, k=U.SHORT_N, th=U.SHORT_MIN, excl=ex or None)[0], None, '⚡短線')
     R['short'] = sp[[c for c in SHOW if c in sp.columns]] if sp is not None and len(sp) else pd.DataFrame()
-    R['short_ids'] = [str(x) for x in sp['股票']] if sp is not None and len(sp) else []
+    R['short_ids'] = [str(x) for x in sp['股票'] if pd.notna(x)] if sp is not None and len(sp) else []
     r5 = safe(lambda: U.taiex_r5(token, {}), None, '加權指數5日')
     R['nobuy'] = r5 is not None and r5 <= -U.HOT_MKT_DROP
     R['r5'] = r5

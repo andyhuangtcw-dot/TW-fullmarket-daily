@@ -6027,7 +6027,8 @@ def hot_picks(df, k=HOT_N, th=HOT_MIN, excl=None):
     #   年化 74.1→79.2%、回撤 −40.1→−38.9%，2017–21／2022–26 兩段都較好；命中≥8 平均每天只有約2檔，只有 9% 的天數需要取捨
     _num = lambda c: pd.to_numeric(main[c], errors='coerce') if c in main.columns else pd.Series(np.nan, index=main.index)
     ib = (_num('_inst3m') >= HOT_INST_MIN).astype(int) * 2 + (_num('_amt20') >= HOT_AMT_MIN).astype(int)
-    allh = main.assign(**{'S+W命中數': h})[h >= th].assign(_v=v, _ib=ib, _bm=bm, _ms=ms).sort_values(['S+W命中數', '_ib', '_bm', '_ms', '_v'], ascending=[False, False, False, False, True]).drop(columns=['_v', '_ib', '_bm', '_ms'])
+    # 2026-12-24 修正：先加排序欄再篩選（篩完是空表時再 assign Series，pandas 會把 Series 的索引帶進來，變成整列 NaN）
+    allh = main.assign(**{'S+W命中數': h}).assign(_v=v, _ib=ib, _bm=bm, _ms=ms)[h >= th].sort_values(['S+W命中數', '_ib', '_bm', '_ms', '_v'], ascending=[False, False, False, False, True]).drop(columns=['_v', '_ib', '_bm', '_ms'])
     if excl:
         allh = allh[~allh['股票'].astype(str).isin(set(map(str, excl)))]
     return allh.head(k), allh
@@ -7360,7 +7361,7 @@ def parse_stocks(txt):
     return [s.strip() for s in re.split(r'[\n,，、\s]+', txt or '') if s.strip()]
 
 
-APP_VERSION = '2026-12-24 即時報價每次改查50檔（FinMind 2027-02 新限制）；大盤籌碼加上櫃融資與上櫃外資／投信'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
+APP_VERSION = '2026-12-24b 修正命中門檻沒有任何股票時（如短線命中≥10）清單出現整列空白'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
 
 CSS = """
 <style>
