@@ -2664,6 +2664,18 @@ def fetch_total_margin(token, days_back):
                          filt=lambda r: str(r.get('name') or '') == 'MarginPurchaseMoney')
 
 
+def fetch_total_margin_tpex(token, days_back):
+    """2026-12-24 上櫃整體融資餘額（金額，FinMind 2026-12-12 新增）"""
+    return _daily_series('TaiwanStockTotalMarginPurchaseShortSaleTPEx', None, token, days_back, ['TodayBalance'],
+                         filt=lambda r: str(r.get('name') or '') == 'MarginPurchaseMoney')
+
+
+def fetch_inst_tpex(token, days_back):
+    """2026-12-24 上櫃整體三大法人：外資、投信淨買超（元）"""
+    nb = lambda nm: (lambda r: ((_fnum(r.get('buy')) or 0) - (_fnum(r.get('sell')) or 0)) if str(r.get('name') or '') == nm else None)
+    return _daily_series('TaiwanStockTotalInstitutionalInvestorsTPEx', None, token, days_back, [nb('Foreign_Investor'), nb('Investment_Trust')])
+
+
 def _prev_idx(dates, ds):
     """評估日之前（不含當天）最新一筆的位置"""
     return bisect.bisect_left(dates, ds) - 1 if dates else -1
@@ -2732,7 +2744,7 @@ def fetch_mkt_maint(token, days_back):
 def mkt_chip_feats(ds, M):
     """大盤期現貨籌碼：fxOI＝外資台指期淨未平倉口數；mktMgChg20＝整體融資餘額近20日變化%；
     2026-12-04：mktMr＝大盤融資維持率（前一交易日）、mktMrLow10＝近10個交易日曾低於 MKT_MR_LOW"""
-    out = {'fxOI': None, 'mktMgChg20': None, 'mktMr': None, 'mktMrLow10': None}
+    out = {'fxOI': None, 'mktMgChg20': None, 'mktMr': None, 'mktMrLow10': None, 'otcMgChg20': None, 'otcFx20': None, 'otcIt20': None}
     if not M:
         return out
     fo = M.get('fut')
@@ -2746,6 +2758,18 @@ def mkt_chip_feats(ds, M):
         v = tm[1][0]
         if i >= 20 and v[i - 20] > 0:
             out['mktMgChg20'] = (v[i] / v[i - 20] - 1) * 100
+    tt = M.get('tmg_otc')   # 2026-12-24 上櫃整體融資
+    if tt and tt[0]:
+        i = _prev_idx(tt[0], ds)
+        v = tt[1][0]
+        if i >= 20 and v[i - 20] > 0:
+            out['otcMgChg20'] = (v[i] / v[i - 20] - 1) * 100
+    it = M.get('inst_otc')   # 2026-12-24 上櫃外資／投信近20日淨買超（億）
+    if it and it[0]:
+        i = _prev_idx(it[0], ds)
+        if i >= 19:
+            out['otcFx20'] = float(it[1][0][i - 19:i + 1].sum() / 1e8)
+            out['otcIt20'] = float(it[1][1][i - 19:i + 1].sum() / 1e8)
     mm = M.get('mmr')
     if mm and mm[0]:
         i = _prev_idx(mm[0], ds)
@@ -2758,7 +2782,8 @@ def mkt_chip_feats(ds, M):
 
 def fetch_mkt_chip(token, days_back):
     M = {}
-    for k, fn_ in (('fut', fetch_fut_foreign_oi), ('tmg', fetch_total_margin), ('mmr', fetch_mkt_maint)):
+    for k, fn_ in (('fut', fetch_fut_foreign_oi), ('tmg', fetch_total_margin), ('mmr', fetch_mkt_maint),
+                   ('tmg_otc', fetch_total_margin_tpex), ('inst_otc', fetch_inst_tpex)):
         try:
             M[k] = fn_(token, days_back)
         except FinMindQuotaError:
@@ -2883,7 +2908,7 @@ def fetch_monthly_avg_price_yoy(sid, token, months=None):
     return out
 
 
-def fetch_realtime(token, ids, chunk=80):
+def fetch_realtime(token, ids, chunk=50):   # 2026-12-24 FinMind 2027-02-01 起每次最多 50 檔
     mp, err = {}, None
     for i in range(0, len(ids), chunk):
         params = [('data_id', s) for s in ids[i:i + chunk]] + [('token', token)]
@@ -3946,6 +3971,10 @@ def market_panel_lines(results, K):
             t_.append(f"外資台指期淨{'多' if mc['fxOI'] > 0 else '空'}單 **{abs(mc['fxOI']):,.0f} 口**")
         if mc.get('mktMgChg20') is not None:
             t_.append(f"整體融資近20日 **{mc['mktMgChg20']:+.1f}%**")
+        if mc.get('otcMgChg20') is not None:   # 2026-12-24
+            t_.append(f"上櫃融資近20日 **{mc['otcMgChg20']:+.1f}%**")
+        if mc.get('otcFx20') is not None:
+            t_.append(f"上櫃外資近20日 **{mc['otcFx20']:+,.0f} 億**、投信 **{mc['otcIt20']:+,.0f} 億**")
         lines.append('📊 期現貨籌碼：' + '、'.join(t_) + '（僅供參考：三年回測台指期未平倉、整體融資對大盤擇時都沒有穩定效果，不納入建議持股）')
     _mpl = mp_panel_line(next((r.get('mkt_pred') for r in results if r.get('mkt_pred')), None))
     if _mpl:
@@ -7331,7 +7360,7 @@ def parse_stocks(txt):
     return [s.strip() for s in re.split(r'[\n,，、\s]+', txt or '') if s.strip()]
 
 
-APP_VERSION = '2026-12-21e 加 ret60（近60日漲跌%）欄位，日報顯示台積電比全市場平均多漲'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
+APP_VERSION = '2026-12-24 即時報價每次改查50檔（FinMind 2027-02 新限制）；大盤籌碼加上櫃融資與上櫃外資／投信'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
 
 CSS = """
 <style>
