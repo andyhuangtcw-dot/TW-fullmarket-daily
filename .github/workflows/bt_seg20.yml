@@ -1,0 +1,29 @@
+name: bt-seg20 (一次性：台股回測第20段 上市櫃 成交金額500萬)
+on:
+  push:
+    branches: [bt-job]
+    paths: ['bt_seg20.py', '.github/workflows/bt_seg20.yml']
+  workflow_dispatch:
+concurrency: { group: bt-seg20, cancel-in-progress: false }
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: bt-job }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -r requirements.txt
+      - run: python bt_seg20.py
+        timeout-minutes: 335
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          BUDGET_MIN: '320'
+      - if: always()
+        run: |
+          git config user.name andyhuangtcw-dot
+          git config user.email andyhuangtcw-dot@users.noreply.github.com
+          git add data/bt20 && git commit -m "data: bt seg20 liq500" && git pull --rebase -q origin bt-job && git push origin bt-job || true
