@@ -1,0 +1,27 @@
+name: fetch-delist (一次性：下市櫃股票清單與股價)
+on:
+  push:
+    branches: [bt-job]
+    paths: ['fetch_delist.py']
+concurrency: { group: fetch-delist, cancel-in-progress: false }
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: bt-job }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install pandas requests pyarrow
+      - run: python fetch_delist.py
+        timeout-minutes: 110
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+      - if: always()
+        run: |
+          git config user.name andyhuangtcw-dot
+          git config user.email andyhuangtcw-dot@users.noreply.github.com
+          git add data/delist && git commit -m "data: 下市櫃股票股價" && git pull --rebase -q origin bt-job && git push origin bt-job || true
