@@ -1,0 +1,27 @@
+name: fetch-disp (一次性：歷史處置股／暫停交易)
+on:
+  push:
+    branches: [bt-job]
+    paths: ['fetch_disp.py']
+concurrency: { group: fetch-disp, cancel-in-progress: false }
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: bt-job }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install pandas requests pyarrow
+      - run: python fetch_disp.py
+        timeout-minutes: 25
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+      - if: always()
+        run: |
+          git config user.name andyhuangtcw-dot
+          git config user.email andyhuangtcw-dot@users.noreply.github.com
+          git add data/disp && git commit -m "data: 歷史處置股" && git pull --rebase -q origin bt-job && git push origin bt-job || true
