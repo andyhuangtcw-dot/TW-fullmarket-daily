@@ -1,8 +1,8 @@
-name: bt-seg (台股回測第N段 上市櫃 成交金額500萬，手動觸發)
+name: bt-seg (台股回測第N段 上市櫃 成交金額500萬，改 bt_queue.txt 的段號推送才會跑)
 on:
-  workflow_dispatch:
-    inputs:
-      seg: { description: '段號（例：28）', required: true }
+  push:
+    branches: [bt-job]
+    paths: ['bt_queue.txt']
 concurrency: { group: bt-seg, cancel-in-progress: false }
 permissions:
   contents: write
@@ -16,14 +16,16 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - run: pip install -r requirements.txt
+      - id: q
+        run: echo "seg=$(tr -dc 0-9 < bt_queue.txt)" >> $GITHUB_OUTPUT
       - run: python bt_seg.py
         timeout-minutes: 335
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
-          SEG: ${{ inputs.seg }}
+          SEG: ${{ steps.q.outputs.seg }}
           BUDGET_MIN: '320'
       - if: always()
         run: |
           git config user.name andyhuangtcw-dot
           git config user.email andyhuangtcw-dot@users.noreply.github.com
-          git add data/bt${{ inputs.seg }} && git commit -m "data: bt seg${{ inputs.seg }} liq500" && git pull --rebase -q origin bt-job && git push origin bt-job || true
+          git add data/bt${{ steps.q.outputs.seg }} && git commit -m "data: bt seg${{ steps.q.outputs.seg }} liq500" && git pull --rebase -q origin bt-job && git push origin bt-job || true
