@@ -17,7 +17,7 @@ jobs:
         with: { python-version: '3.12' }
       - run: pip install -r requirements.txt
       - id: q
-        run: echo "seg=$(tr -dc 0-9 < bt_queue.txt)" >> $GITHUB_OUTPUT
+        run: echo "seg=$(head -1 bt_queue.txt | tr -dc 0-9)" >> $GITHUB_OUTPUT
       - run: python bt_seg.py
         timeout-minutes: 335
         env:

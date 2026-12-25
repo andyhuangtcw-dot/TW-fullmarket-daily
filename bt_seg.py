@@ -26,8 +26,6 @@ _orig = U.api_get; _lk = threading.Lock(); _last = [0.0]; gap = 3600.0 / PER; N 
 def api_get(params, token, timeout=30):
     w8 = 0
     while True:
-        while blocked():   # 台股日報（平日 UTC 17:30～24:00）時段讓出額度
-            time.sleep(60)
         with _lk:
             w = _last[0] + gap - time.time()
             if w > 0: time.sleep(w)
@@ -42,6 +40,8 @@ U.api_get = api_get
 def blocked():
     n = _d.datetime.utcnow()
     return n.weekday() < 5 and (n.hour > 17 or (n.hour == 17 and n.minute >= 30))
+if blocked():
+    log('現在是台股日報時段（平日 UTC 17:30～24:00），不跑'); sys.exit(0)
 T0 = time.time(); BUDGET = float(os.environ.get('BUDGET_MIN', 320)) * 60
 K = U.CONSTANTS(); univ = K['TWSE_LIST'] + K['TPEX_LIST']
 SEGNAME = [o for o in U.BT_SEG_OPTIONS if f'第{SEG}段' in o][0]
@@ -60,7 +60,8 @@ def on_part(k, parts, n, total, frames):
     save(frames, n); log(f'進度 {n}/{total}，API {N[0]} 次，{(time.time() - T0) / 60:.0f} 分')
 df, stt = U.run_backtest(tok, univ, 6, True, True, 500 * 10000, U.VP_DEFAULTS, delay=0, end_offset_months=off,
                          include_pe=True, include_chip2=True, include_fq=True, start_at=start, prior=prior, on_part=on_part, parts=40,
-                         should_stop=lambda: time.time() - T0 > BUDGET, max_quota_wait=24 * 3600)
+                         should_stop=lambda: time.time() - T0 > BUDGET or blocked(),   # 進入台股日報時段（平日 UTC 17:30～24:00）就存檔結束，下次再接
+ max_quota_wait=24 * 3600)
 log('結果', {k: v for k, v in stt.items() if k != 'top_fail'}, stt.get('top_fail'))
 n = int(stt.get('done_n') or 0)
 if n >= len(univ):
