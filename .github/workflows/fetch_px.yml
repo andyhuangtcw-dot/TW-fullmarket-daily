@@ -1,0 +1,27 @@
+name: fetch-px (一次性：全部上市櫃每日股價 2013-08 起)
+on:
+  push:
+    branches: [bt-job]
+    paths: ['fetch_px.py']
+concurrency: { group: fetch-px, cancel-in-progress: false }
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: bt-job }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install pandas requests pyarrow
+      - run: python fetch_px.py
+        timeout-minutes: 285
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+      - if: always()
+        run: |
+          git config user.name andyhuangtcw-dot
+          git config user.email andyhuangtcw-dot@users.noreply.github.com
+          git add data/px && git commit -m "data: 全市場每日股價" && git pull --rebase -q origin bt-job && git push origin bt-job || true
