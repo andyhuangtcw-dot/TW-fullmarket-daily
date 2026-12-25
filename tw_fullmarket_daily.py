@@ -344,6 +344,7 @@ def html_report(R):
     s += f"<p>{R['chk_txt']}<br>{r5}" + (f"（跌超過 {U.HOT_MKT_DROP}%：今天不買新股，續抱／賣出照常）" if R['nobuy'] else '') + '</p>'
     if R.get('excl'):
         s += f"<p>⛔ 已排除（最新季虧損或連2季營業現金流為負）：{R['excl']}</p>"
+    s += f"<p style='color:#888'>B方案／⚡短線只列 20日均成交金額 ≥{U.HOT_LIQ_MIN * 1e4:,.0f} 萬的股票（與回測範圍一致）</p>"
     if R.get('alert_hot'):   # 2026-12-20
         s += "<p>🚨 命中≥8 名單裡的注意／處置股：" + '；'.join(R['alert_hot']) + "<br><span style='color:#888'>處置股照規則買賣，收盤前掛限價單；第二次處置所有委託要先預收款券，第一次處置單筆 10 張或當日累計 30 張以上也要預收</span></p>"
     if R.get('alert_err'):

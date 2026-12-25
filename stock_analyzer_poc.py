@@ -6028,7 +6028,8 @@ def hot_picks(df, k=HOT_N, th=HOT_MIN, excl=None):
     _num = lambda c: pd.to_numeric(main[c], errors='coerce') if c in main.columns else pd.Series(np.nan, index=main.index)
     ib = (_num('_inst3m') >= HOT_INST_MIN).astype(int) * 2 + (_num('_amt20') >= HOT_AMT_MIN).astype(int)
     # 2026-12-24 修正：先加排序欄再篩選（篩完是空表時再 assign Series，pandas 會把 Series 的索引帶進來，變成整列 NaN）
-    allh = main.assign(**{'S+W命中數': h}).assign(_v=v, _ib=ib, _bm=bm, _ms=ms)[h >= th].sort_values(['S+W命中數', '_ib', '_bm', '_ms', '_v'], ascending=[False, False, False, False, True]).drop(columns=['_v', '_ib', '_bm', '_ms'])
+    liq_ok = ~(_num('_amt20') < HOT_LIQ_MIN)   # 2026-12-25 成交金額太小（<2000萬）不列
+    allh = main.assign(**{'S+W命中數': h}).assign(_v=v, _ib=ib, _bm=bm, _ms=ms)[(h >= th) & liq_ok].sort_values(['S+W命中數', '_ib', '_bm', '_ms', '_v'], ascending=[False, False, False, False, True]).drop(columns=['_v', '_ib', '_bm', '_ms'])
     if excl:
         allh = allh[~allh['股票'].astype(str).isin(set(map(str, excl)))]
     return allh.head(k), allh
@@ -6057,6 +6058,8 @@ def taiex_r5(token, cache):
 
 HOT_INST_MIN = 6.25e6   # 2026-12-19 B方案同分排序：三大法人近3月買超（股）≥6250張優先
 HOT_AMT_MIN = 20        # 2026-12-19 B方案同分排序：20日均成交金額（億）≥20 優先
+HOT_LIQ_MIN = 0.2       # 2026-12-25 B方案／⚡短線只列 20日均成交金額 ≥0.2 億（2000 萬）：回測資料本身就只有 ≥2000～3000 萬的股票，冷門股從沒被回測過；
+                        #   選股門檻 0.5 億 74.8%（現行 73.7%）、1 億 68.5%、2 億 56.7%、5 億 43.2%，設高會砍報酬，所以只設 2000 萬對齊回測。查不到成交金額的照列
 HOT_KEEP = 6    # 2026-12-19 B方案檢查日續抱門檻：掉出前5、但命中數仍 ≥6 的持股續抱（命中<6 才賣）。十年回測（換股檢查日錯開5組取平均）：年化 68.0→74.1%、回撤 −42.7→−40.1%、換手少約5%；當時 11／26 日這組 56.6→61.2%
 HOT_STOP = 15   # 2026-11-19 B方案個股停損：從買進價跌超過 15%（但當天仍標 🚀進攻 就續抱）→ 賣出、空位照常補；到下個檢查日前不再買回
 
@@ -7361,7 +7364,7 @@ def parse_stocks(txt):
     return [s.strip() for s in re.split(r'[\n,，、\s]+', txt or '') if s.strip()]
 
 
-APP_VERSION = '2026-12-24b 修正命中門檻沒有任何股票時（如短線命中≥10）清單出現整列空白'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
+APP_VERSION = '2026-12-25 B方案／短線只列 20日均成交金額 ≥2000 萬的股票（對齊回測）'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
 
 CSS = """
 <style>
