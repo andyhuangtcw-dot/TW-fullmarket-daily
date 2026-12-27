@@ -263,6 +263,79 @@ def write_bplan(d, df, ha, R):
     out['names'].update({k: nm.get(k, '') for k in _ex}); out['price'].update({k: px[k] for k in _ex if k in px})
     with open(os.path.join(STATE, f'bplan_{d}.json'), 'w', encoding='utf-8') as f:
         json.dump(out, f, ensure_ascii=False)
+    return out
+
+
+PAPER = os.path.join(STATE, 'bplan_paper.json')
+PAPER_COST = (0.001425, 0.004425)   # 買：手續費；賣：手續費＋證交稅（滑價另計，未扣）
+
+
+def paper_update(d, sig, token):
+    """2026-12-27 B方案模擬淨值：每天依訊號檔照規則模擬（今天決定 → 下一個交易日收盤成交），存 state/bplan_paper.json。
+    跟回測同一套規則：檢查日換股（前 HOT_N 名＋命中≥HOT_KEEP 續抱＋🚀 續抱）、非檢查日只停損與補空位、停損後到下個檢查日前不買回、
+    大盤5日急跌不買、等權（單檔上限 HOT_CAP%）。用來在 3～6 個月後跟回測比較，不會下任何單"""
+    st = json.load(open(PAPER, encoding='utf-8')) if os.path.exists(PAPER) else \
+        dict(start=d, cash=100.0, pos={}, pend=None, ban=[], hist=[], trades=[])
+    if st['hist'] and st['hist'][-1][0] >= d:
+        return st
+    pxs = dict(sig.get('price') or {})
+
+    def close(sid):
+        if sid in pxs:
+            return pxs[sid]
+        try:
+            j = U.api_get({'dataset': 'TaiwanStockPrice', 'data_id': sid, 'start_date': d, 'end_date': d}, token)
+            v = [x for x in (j.get('data') or []) if x.get('close')]
+            pxs[sid] = float(v[-1]['close']) if v else None
+        except Exception:  # noqa
+            pxs[sid] = None
+        return pxs[sid]
+    pos = st['pos']
+    for sid, p in pos.items():   # 1) 用今天收盤價重算市值
+        c = close(sid)
+        if c:
+            p['val'] *= c / p['last']; p['last'] = c
+    pend = st.get('pend')
+    if pend:   # 2) 執行前一次決定的買賣（今天收盤成交）
+        for sid in pend.get('sell', []):
+            if sid in pos:
+                p = pos.pop(sid)
+                st['cash'] += p['val'] * (1 - PAPER_COST[1])
+                st['trades'].append([p['date'], d, sid, round((p['last'] / p['entry'] - 1) * 100, 2)])
+        buys = [x for x in pend.get('buy', []) if x not in pos and close(x)]
+        names = list(pos) + buys
+        if buys and names:
+            nav = st['cash'] + sum(p['val'] for p in pos.values())
+            tgt = nav * min(1 / len(names), U.HOT_CAP / 100)
+            for sid in list(pos):   # 調回等權
+                dv = tgt - pos[sid]['val']
+                st['cash'] -= dv + abs(dv) * (PAPER_COST[0] if dv > 0 else PAPER_COST[1]); pos[sid]['val'] = tgt
+            for sid in buys:
+                c = close(sid)
+                st['cash'] -= tgt * (1 + PAPER_COST[0])
+                pos[sid] = dict(val=tgt, entry=c, last=c, date=d)
+    nav = st['cash'] + sum(p['val'] for p in pos.values())
+    # 3) 依今天訊號決定下一個交易日的買賣
+    due, hot, att, hits = bool(sig.get('due')), list(sig.get('hot') or []), set(sig.get('att') or []), sig.get('hits') or {}
+    held = list(pos)
+    stops = [x for x in held if pos[x]['last'] / pos[x]['entry'] - 1 <= -U.HOT_STOP / 100 and x not in att]
+    ban = set() if due else set(st.get('ban') or [])
+    ban |= set(stops)
+    if due:
+        tgt = hot[:U.HOT_N]
+        keep = [x for x in held if x not in stops and (x in tgt or hits.get(x, 0) >= U.HOT_KEEP or x in att)]
+    else:
+        keep = [x for x in held if x not in stops]
+    sell = [x for x in held if x not in keep]
+    buy = [] if sig.get('nobuy') else [x for x in hot if x not in keep and x not in ban][:max(0, U.HOT_N - len(keep))]
+    st['pend'] = dict(sell=sell, buy=buy, keep=keep, stops=stops)
+    st['ban'] = sorted(ban)
+    prev = st['hist'][-1][1] if st['hist'] else 100.0
+    st['hist'].append([d, round(nav, 4)])
+    with open(PAPER, 'w', encoding='utf-8') as f:
+        json.dump(st, f, ensure_ascii=False)
+    st['_day'] = (nav / prev - 1) * 100
+    return st
 
 
 def build_report(cands, pool, K, token, d):
@@ -318,7 +391,8 @@ def build_report(cands, pool, K, token, d):
     R['ma20_hot'] = [f"{r['股票']} {r.get('名稱', '')} {r['月線位置']}" for _, r in (ha.iterrows() if ha is not None and len(ha) else []) if str(r.get('月線位置', '')).startswith('🟢')]   # 2026-12-21
     _pv = PREV_TD.get(d)
     R['chk'], R['chk_txt'] = check_day_info(dt.date.fromisoformat(d), dt.date.fromisoformat(_pv) if _pv else None)
-    safe(lambda: write_bplan(d, df, ha, R), None, 'B方案下單訊號檔')   # 2026-12-16 給永豐 Shioaji 下單工具用
+    _sig = safe(lambda: write_bplan(d, df, ha, R), None, 'B方案下單訊號檔')   # 2026-12-16 給永豐 Shioaji 下單工具用
+    R['paper'] = safe(lambda: paper_update(d, _sig, token), None, 'B方案模擬淨值') if _sig else None   # 2026-12-27
     if n:
         names = '、'.join(f"{r['股票']} {r['名稱']}（命中{U._hitn(r.get('S+W命中數'))}）" for _, r in hp.iterrows())
         R['head'] = f'🔥 {n} 檔，每檔 {w:g}%，現金 {100 - n * w:.0f}%'
@@ -358,6 +432,14 @@ def html_report(R):
               "<br><span style='color:#888'>只當背景資訊：回測 2015～2026 用這個數字減碼 B方案反而更差（台積電強時 B方案有時落後、有時大贏），配置維持 B方案50%＋短線50%</span></p>")
     if R.get('vq_hot'):   # 2026-12-21
         s += "<p>🫧 命中≥8 裡「量縮（量比<0.87）、還沒形成多頭排列（收盤>5>20>60日線）」：" + '；'.join(R['vq_hot']) + "<br><span style='color:#888'>2017–2026 回測 200 筆：20日中位數 +12.3%、勝率 75%、跌超過15% 只有 9%（多集中在 2026，只當參考；B方案規則不變，同分或想多買一檔時可優先考慮）</span></p>"
+    pp = R.get('paper')
+    if pp and pp.get('hist'):   # 2026-12-27 B方案模擬淨值
+        nav = pp['hist'][-1][1]; pe = pp.get('pend') or {}
+        hold = '、'.join(f"{k}（{(v['last'] / v['entry'] - 1) * 100:+.1f}%）" for k, v in pp['pos'].items()) or '無（現金）'
+        s += (f"<p>📒 <b>B方案模擬淨值</b>（{pp['start']} 起＝100，照規則模擬、不下單、未扣滑價）：<b>{nav:.2f}</b>"
+              f"（今天 {pp.get('_day', 0):+.2f}%，累計 {nav - 100:+.1f}%，已結束 {len(pp['trades'])} 筆）<br>持股：{hold}"
+              + (f"<br>下一個交易日收盤：買 {'、'.join(pe.get('buy') or []) or '－'}；賣 {'、'.join(pe.get('sell') or []) or '－'}" if pe else '')
+              + "<br><span style='color:#888'>3～6 個月後拿來跟回測比較（回測長期預期年化 25～30%），是目前唯一沒被看過的驗證資料</span></p>")
     s += '<h3>🔥 建議持股（B方案）</h3>' + tb(R['hot'])
     s += (f"<h3>⚡ 短線副策略（命中≥{U.SHORT_MIN}：明天收盤買、持有{U.SHORT_HOLD}個交易日後收盤賣）</h3>"
           f"<p style='color:#888'>建議資金：B方案 50%、短線 50%；短線資金分 {U.SHORT_SLOTS} 份，每天用 1 份平分買下表（最多 {U.SHORT_N} 檔），沒有就那份放現金；"
