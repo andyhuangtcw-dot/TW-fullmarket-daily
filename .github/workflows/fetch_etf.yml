@@ -1,0 +1,27 @@
+name: fetch-etf (一次性：0050／0056／006208＋加權指數 日資料與配息)
+on:
+  push:
+    branches: [bt-job]
+    paths: ['fetch_etf.py']
+concurrency: { group: fetch-etf, cancel-in-progress: false }
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: bt-job }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install pandas requests pyarrow
+      - run: python fetch_etf.py
+        timeout-minutes: 25
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+      - if: always()
+        run: |
+          git config user.name andyhuangtcw-dot
+          git config user.email andyhuangtcw-dot@users.noreply.github.com
+          git add data/etf && git commit -m "data: 0050／加權指數日資料" && git pull --rebase -q origin bt-job && git push origin bt-job || true
