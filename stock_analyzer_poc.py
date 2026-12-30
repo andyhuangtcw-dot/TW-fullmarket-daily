@@ -6104,7 +6104,7 @@ def pick_rebalance_hot(meta, hot_ids, analyzed, due, k=HOT_N, att_ids=None, rets
     ban = set(stop) | (set() if due else {str(x) for x in (meta.get('ban') or [])})
     pool_ids = [s for s in hot_ids if s not in ban]
     tgt = set(pool_ids[:k])
-    hits = {str(a): _hitn(b) for a, b in (hits or {}).items()}
+    hits = {str(a): (float(b) if isinstance(b, (int, float)) else _hitn(b)) for a, b in (hits or {}).items()}
     if due:
         keep = [s for s in held if (s in tgt or (s in analyzed and hits.get(s, 0) >= HOT_KEEP)) and s not in stop]   # 2026-12-19 命中仍≥6 續抱
         protk = [s for s in held if s not in keep and s not in stop and s in analyzed and s in att]
@@ -6129,7 +6129,7 @@ def pick_rebalance_hot_text(rb, names, chk=None, half=False):
     nm = lambda L: '、'.join(f"{s} {names.get(s, '')}".strip() for s in L) or '無'
     _nx = (chk or (None,))[0]
     w = hot_weight(len(rb['new']), half)
-    hd = (f"**今天是檢查日（{_nx[5:]}）**：留命中≥8前5檔、命中數仍≥{HOT_KEEP}的持股，以及仍標 🚀進攻 的持股，其他賣掉" if rb['due'] else
+    hd = (f"**今天是檢查日（{_nx[5:]}）**：留命中≥8前5檔、近5日平均命中數仍≥{HOT_KEEP}的持股，以及仍標 🚀進攻 的持股，其他賣掉" if rb['due'] else
           (f"非檢查日（下次 {_nx[5:]}）：不賣（停損、🚀進攻續抱股標籤消失除外），有空位才補新的命中≥8股票" if _nx else '非檢查日：不賣（停損、🚀進攻續抱股標籤消失除外），有空位才補新的命中≥8股票'))
     return (f"🔄 🔥B方案換股檢查｜{hd}\n\n"
             f"續抱 {len(rb['keep'])} 檔" + (f"（其中 🚀進攻續抱 {len(rb.get('protk') or [])} 檔：{nm(rb.get('protk') or [])}，🚀進攻標籤消失就賣）" if rb.get('protk') else '')
@@ -7323,6 +7323,74 @@ def pick_rebalance(meta, elig, analyzed, n=None):
 CHECK_DAYS = (5, 20)   # 2026-12-19 改成每月5日、20日（原 11／26 日）：B方案十年回測 15 組檢查日比較，10～13 日（月營收剛公布完）這組前後兩段都最差（年化 54／69%），4～9 日最好（78／86%）；5／20 日回測 97.6%、回撤 −33.4%（比相鄰日期高十幾點、有運氣成分，合理預期約 80%）。遇假日順延。台股日報隔天凌晨 2 點跑（分析檢查日收盤），早上收到信、當天下單＝回測的「隔天收盤成交」
 
 
+# 2026-12-31 B方案三份版（2027-01 起實際操作）：資金分 A/B/C 三份、各自 5 檔、各自檢查日；A 份＝CHECK_DAYS（清單4 也照 A 份檢查）
+#   B 份從 10/25 改 2/17：上市櫃回測 15 組檢查日，每月 8～13 日（營收公布前後）前後兩段都最弱；三份＋波動目標＋近5日平均續抱 回測 2010–17 樣本外年化約 33.9%、回撤約 −21%
+BPLAN_TR = {'A': (5, 20), 'B': (2, 17), 'C': (15, 30)}
+BPLAN_REPO_RAW = 'https://raw.githubusercontent.com/andyhuangtcw-dot/TW-fullmarket-daily/main/state/'
+
+
+_BPR = {}
+
+
+def bplan_remote():
+    """台股日報（GitHub）算好的：三份版模擬持股／持股比例（bplan_paper3.json）、近5日命中數（hit_hist.json）。讀不到就回 {}"""
+    import time as _t
+    if _BPR.get('t') and _t.time() - _BPR['t'] < 1800:   # 30 分鐘內用快取
+        return _BPR['v']
+    out = {}
+    for k, f in (('p3', 'bplan_paper3.json'), ('hh', 'hit_hist.json')):
+        try:
+            r = requests.get(BPLAN_REPO_RAW + f, timeout=15)
+            if r.ok:
+                out[k] = r.json()
+        except Exception:  # noqa
+            pass
+    _BPR.update(t=_t.time(), v=out)
+    return out
+
+
+def hits5_merge(today_hits, today):
+    """2026-12-31 續抱改看「近 5 個交易日平均命中數」（回測 2010–17 樣本外：年化 21.9→27.2%、回撤 −32.9→−30.0%，前後兩段都較好）。
+    用日報存的前幾天命中數＋今天 App 分析的命中數；日報讀不到就只用今天的"""
+    hh = dict((bplan_remote().get('hh') or {}))
+    hh = {k: v for k, v in hh.items() if k < str(today)[:10]}
+    days = [hh[k] for k in sorted(hh)[-4:]] + [{str(a): _hitn(b) for a, b in (today_hits or {}).items()}]
+    acc = {}
+    for dd in days:
+        for k, v in dd.items():
+            acc.setdefault(str(k), []).append(v)
+    return {k: sum(v) / len(v) for k, v in acc.items()}
+
+
+def bplan_tr_text(today):
+    """三份版說明：今天哪幾份是檢查日、日報的三份模擬持股與持股比例"""
+    try:
+        d = dt.date.fromisoformat(str(today)[:10])
+    except Exception:  # noqa
+        return ''
+    import calendar as _c
+
+    def nxt(days):
+        for i in range(0, 40):
+            x = d + dt.timedelta(days=i)
+            if x.day in days or (x.day == _c.monthrange(x.year, x.month)[1] and max(days) > x.day):
+                while x.weekday() >= 5:   # 遇週末順延（國定假日請以日報為準）
+                    x += dt.timedelta(days=1)
+                return x
+        return None
+    p3 = bplan_remote().get('p3') or {}
+    lines = []
+    for k, v in BPLAN_TR.items():
+        n = nxt(v)
+        sub = (p3.get('tr') or {}).get(k) or {}
+        hold = '、'.join(sub.get('pos') or []) or '現金'
+        lines.append(f"{k} 份（每月 {v[0]}／{v[1]} 日）" + ('**今天檢查**' if n == d else f"下次 {n.isoformat()[5:] if n else '？'}") + (f"｜日報模擬持股：{hold}" if p3 else ''))
+    vs = p3.get('scale')
+    return ('🧺 **B方案三份版**（2027-01 起實際操作，資金分 3 份、各自 5 檔、各自檢查日；同一檔可重複）：' + '　'.join(lines)
+            + (f"｜持股比例 **{vs * 100:.0f}%**（波動目標 25%，日報 {p3['hist'][-1][0]} 算）" if vs is not None and p3.get('hist') else '')
+            + '｜下單請用永豐工具（自動合併三份）；下面「我的清單4」換股檢查＝A 份')
+
+
 def check_info(d0, last):
     """存檔日 d0 之後的第一個檢查日，以及最新資料日 last 是否已到（含）。上市＋上櫃5年回測：11／26日 年化 113%、回撤 −24.7%（前後半段都穩），
     隨意起始日 41～121%；一個月只換一次較差（73%）"""
@@ -7366,7 +7434,7 @@ def parse_stocks(txt):
     return [s.strip() for s in re.split(r'[\n,，、\s]+', txt or '') if s.strip()]
 
 
-APP_VERSION = '2026-12-25b B方案停損 15%→10%'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
+APP_VERSION = '2026-12-31 B方案三份版（A 5/20、B 2/17、C 15/30）＋近5日平均命中續抱＋波動目標'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
 
 CSS = """
 <style>
@@ -7798,7 +7866,7 @@ def render_batch(st, ss, K):
     if not B or not B['results']:
         st.info('在左側輸入 FinMind API Token 與股票代號，點擊「🔍 批次分析」即可開始。')
         st.markdown('#### 📘 每月操作流程（2026-11-15 改用🔥B方案）')
-        st.markdown('1. **🔮 更新大盤評分卡（每月一次）**　「🔮 大盤預測」按「執行大盤預測回測」。持股偏好預設「報酬優先」，減碼規則由評分卡依16年回測自動挑。\n2. **📦 選出本月20檔**　左側「🌐 全市場分批自動跑」選上市、上櫃或上市＋上櫃 → 開始 → 「📦 本月建議組合」就是全市場前20檔 → 按「📥 主力組合存成我的清單4」開始監控報酬。（也可以手動：清空清單4 → 分批跑、每批按「➕ 累加」→ 載入清單4再跑一次）　選股規則：命中 S 或 W、排除價格弱勢（低波動／近52週低／動能弱）與「只命中S且P/E<12」，🛡️全天候優先，依多方力道取前20檔。\n3. **🔥 買進（2026-11-15 改用B方案）**　「📦 本月建議組合」最上面的「🔥 建議持股」：只買命中 S／W 組合數 ≥8 的股票（「量能區間低檔＋距52週高點≤5%」這類組合合併只算1）（排除最新一季虧損、連2季營業現金流為負），最多5檔，平分資金、單檔上限50%（1檔50%、2檔各50%、3檔各33%、4檔25%、5檔20%），剩下放現金（沒有符合的就全部現金）。按「📥 🔥建議持股存成我的清單4」開始監控。大盤跌破60日線**不減碼**（2026-11-19 十年回測：不減半的報酬÷回撤較好）。實際可成交（收盤後分析、隔天下單）十年年化約 57%、回撤約 −37%；0050 約 24%。**想提高成交率：收盤前（13:20 左右）勾「盤中即時股價」跑分析，跳過已漲停鎖住的，收盤前下單**（回測約 92%）。\n4. **⏳ 補位與換股**　每天（至少每週幾次）跑全市場：有空位、又出現新的命中≥8股票就買進補位，並把每檔調成新的平分比例，**非檢查日不賣**。每月5日、20日（遇假日順延）是檢查日：留命中≥8前5檔，**以及命中數仍≥6的持股**（2026-12-19 續抱門檻：十年回測年化 68→74%、回撤 −42.7→−40.1%），其他賣掉；**但仍標 🚀進攻 的持股續抱，之後 🚀進攻 標籤一消失就隔天賣；🚀進攻續抱股也佔名額，持股一律最多5檔**（2026-11-19 十年回測：年化 153→155.5%、回撤 −34.9→−33.9%）。「🔄 🔥B方案換股檢查」會直接列出該賣、該買和現金比例，按「套用換股」更新清單4。**大盤5日跌超過5%：當天不買新股（續抱、賣出照常，空位先放現金）**。**個股停損：從買進價跌超過10%（2026-12-25 由15%改10%）、而且當天沒標 🚀進攻 → 賣出，空位照常補，到下個檢查日前不再買回**（2026-11-19 十年回測：年化 155.5→160.8%，樣本外 126→136%，回撤不變；跌停賣不掉時實際效果會打折）。（2026-11-08 回測：比每20日全換年化多約 +5～+15 個百分點、換股次數差不多；2022 空頭約少1點；改成只買10檔回撤變深、報酬沒變好）\n5. **📍 每天／每週檢查**　跑批次分析看「📋 大盤指引」的 🛡️ 回撤風險與「📅 近60日回撤訊號紀錄」，以及本月建議裡的 📍 組合報酬監控（累計、對大盤超額）。')
+        st.markdown('1. **🔮 更新大盤評分卡（每月一次）**　「🔮 大盤預測」按「執行大盤預測回測」。持股偏好預設「報酬優先」，減碼規則由評分卡依16年回測自動挑。\n2. **📦 選出本月20檔**　左側「🌐 全市場分批自動跑」選上市、上櫃或上市＋上櫃 → 開始 → 「📦 本月建議組合」就是全市場前20檔 → 按「📥 主力組合存成我的清單4」開始監控報酬。（也可以手動：清空清單4 → 分批跑、每批按「➕ 累加」→ 載入清單4再跑一次）　選股規則：命中 S 或 W、排除價格弱勢（低波動／近52週低／動能弱）與「只命中S且P/E<12」，🛡️全天候優先，依多方力道取前20檔。\n3. **🔥 買進（2026-11-15 改用B方案）**　「📦 本月建議組合」最上面的「🔥 建議持股」：只買命中 S／W 組合數 ≥8 的股票（「量能區間低檔＋距52週高點≤5%」這類組合合併只算1）（排除最新一季虧損、連2季營業現金流為負），最多5檔，平分資金、單檔上限50%（1檔50%、2檔各50%、3檔各33%、4檔25%、5檔20%），剩下放現金（沒有符合的就全部現金）。按「📥 🔥建議持股存成我的清單4」開始監控。大盤跌破60日線**不減碼**（2026-11-19 十年回測：不減半的報酬÷回撤較好）。實際可成交（收盤後分析、隔天下單）十年年化約 57%、回撤約 −37%；0050 約 24%。**想提高成交率：收盤前（13:20 左右）勾「盤中即時股價」跑分析，跳過已漲停鎖住的，收盤前下單**（回測約 92%）。\n4. **⏳ 補位與換股**　每天（至少每週幾次）跑全市場：有空位、又出現新的命中≥8股票就買進補位，並把每檔調成新的平分比例，**非檢查日不賣**。**2027-01 起資金分 3 份：A 份 5／20 日、B 份 2／17 日、C 份 15／30 日檢查**（遇假日順延；避開 8～13 日營收公布前後；永豐工具自動合併下單，整體再依波動目標調持股比例）。檢查日：留命中≥8前5檔，**以及近5日平均命中數仍≥6的持股**（2026-12-31 改看近5日平均）（2026-12-19 續抱門檻：十年回測年化 68→74%、回撤 −42.7→−40.1%），其他賣掉；**但仍標 🚀進攻 的持股續抱，之後 🚀進攻 標籤一消失就隔天賣；🚀進攻續抱股也佔名額，持股一律最多5檔**（2026-11-19 十年回測：年化 153→155.5%、回撤 −34.9→−33.9%）。「🔄 🔥B方案換股檢查」會直接列出該賣、該買和現金比例，按「套用換股」更新清單4。**大盤5日跌超過5%：當天不買新股（續抱、賣出照常，空位先放現金）**。**個股停損：從買進價跌超過10%（2026-12-25 由15%改10%）、而且當天沒標 🚀進攻 → 賣出，空位照常補，到下個檢查日前不再買回**（2026-11-19 十年回測：年化 155.5→160.8%，樣本外 126→136%，回撤不變；跌停賣不掉時實際效果會打折）。（2026-11-08 回測：比每20日全換年化多約 +5～+15 個百分點、換股次數差不多；2022 空頭約少1點；改成只買10檔回撤變深、報酬沒變好）\n5. **📍 每天／每週檢查**　跑批次分析看「📋 大盤指引」的 🛡️ 回撤風險與「📅 近60日回撤訊號紀錄」，以及本月建議裡的 📍 組合報酬監控（累計、對大盤超額）。')
         st.caption('回測三年偏多頭、部分樣本內、有存活者偏差，實際報酬通常會打折；以 📍 組合報酬監控的實際結果為準。')
         return
     results, exf, vpp = B['results'], B['extras'], B['vpp']
@@ -7951,6 +8019,14 @@ def render_batch(st, ss, K):
             _ck = check_info((_meta or {}).get('date'), (_trk or {}).get('last') or max((r['bars'].date[-1] for r in results if r.get('bars') is not None), default=''))
             _att = [str(x) for x in df.loc[df['組合型態'] == COMBO_STYLE_ICON['進攻'], '股票']] if '組合型態' in df.columns else []   # 2026-11-19 🚀進攻續抱
             _hits = dict(zip(df['股票'].astype(str), df['S+W命中數'])) if 'S+W命中數' in df.columns else {}   # 2026-12-19 續抱門檻用
+            try:   # 2026-12-31 續抱改看近5日平均命中數
+                _hits = hits5_merge(_hits, max((r['bars'].date[-1] for r in results if r.get('bars') is not None), default=str(dt.date.today())))
+            except Exception:  # noqa
+                pass
+            try:
+                st.markdown(bplan_tr_text(max((r['bars'].date[-1] for r in results if r.get('bars') is not None), default=str(dt.date.today()))))
+            except Exception:  # noqa
+                pass
             _rb = pick_rebalance_hot(_meta, list(_ha['股票']) if _ha is not None else [], _anz, bool(_ck and _ck[1]), att_ids=_att, rets=pick_hold_rets(_meta, results), nobuy=_nobuy, hits=_hits)   # 2026-11-15 改用 🔥B方案換股
             if _rb:
                 _nmap = {str(r['stockId']): r.get('name', '') for r in results}
