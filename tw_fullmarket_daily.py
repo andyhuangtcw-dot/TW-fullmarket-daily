@@ -304,7 +304,8 @@ def write_bplan(d, df, ha, R):
 
 
 PAPER = os.path.join(STATE, 'bplan_paper.json')
-PAPER_COST = (0.001425, 0.004425)   # 買：手續費；賣：手續費＋證交稅（滑價另計，未扣）
+PAPER_FEE = 0.001425 * 0.2   # 2026-12-31 手續費 2 折（0.0285%）
+PAPER_COST = (PAPER_FEE, PAPER_FEE + 0.003)   # 買：手續費；賣：手續費＋證交稅 0.3%（滑價另計，未扣）
 
 
 def paper_update(d, sig, token, path=None, due=None, pxs=None, save=True):
