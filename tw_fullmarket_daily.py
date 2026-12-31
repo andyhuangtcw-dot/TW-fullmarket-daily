@@ -380,6 +380,42 @@ def paper_update(d, sig, token, path=None, due=None, pxs=None, save=True):
     return st
 
 
+# ── 2026-12-31 實盤監控（統計學變點偵測）：把模擬淨值跟回測分布比對，及早發現策略失效
+#   ① 各天期報酬百分位：近 20／60／120／250 個交易日報酬，低於回測（已保守每年扣幾點）的第 5 百分位 → 🟡、第 1 百分位 → 🔴
+#   ② CUSUM：每天累加「(回測日均報酬 − 今天報酬) ÷ 回測日標準差 − 0.1」，低於 0 歸零；累計 >21 → 🟡、>28 → 🔴（模擬校準：策略正常時一年誤報約 5%／1%；持續落後的早期警訊，但日報酬雜訊大、偵測力有限）
+#   出現 🔴 不代表一定失效（回測本身有 1% 機率），但連續數週 🔴 就該停下來檢查
+MON_TAB = {
+    'TW_B3': dict(mu=0.00108, sd=0.0151, h={20: (-11.5, -8.4, 1.4), 60: (-16.0, -11.2, 4.8), 120: (-12.3, -9.0, 10.6), 250: (-11.0, -2.4, 26.3)}),
+    'US_X2': dict(mu=0.0010, sd=0.0175, h={20: (-16.4, -9.8, 1.7), 60: (-19.1, -14.5, 4.2), 120: (-22.3, -14.3, 9.8), 250: (-22.9, -15.8, 21.7)}),
+    'US_Y': dict(mu=0.00074, sd=0.0116, h={20: (-12.9, -7.0, 1.5), 60: (-16.7, -9.9, 4.2), 120: (-22.2, -10.7, 7.8), 250: (-25.6, -17.3, 16.0)}),
+}
+
+
+def monitor_html(hist, key, label):
+    """hist＝[[日期, 淨值], …]；回傳一行監控結果 HTML（資料不足 20 天只顯示 CUSUM）"""
+    T = MON_TAB.get(key)
+    if not T or not hist or len(hist) < 2:
+        return ''
+    nav = [float(x[1]) for x in hist]
+    parts, worst = [], 0
+    for h, (p1, p5, p50) in T['h'].items():
+        if len(nav) <= h:
+            continue
+        r = (nav[-1] / nav[-1 - h] - 1) * 100
+        lv = 2 if r < p1 else (1 if r < p5 else 0)
+        worst = max(worst, lv)
+        parts.append(f"{h}日 {r:+.1f}%（回測中位 {p50:+.1f}%、5% 底線 {p5:+.1f}%）{'🔴' if lv == 2 else '🟡' if lv == 1 else '✅'}")
+    s = 0.0
+    for a, b in zip(nav[:-1], nav[1:]):
+        s = max(0.0, s + (T['mu'] - (b / a - 1)) / T['sd'] - 0.1)
+    lv = 2 if s > 28 else (1 if s > 21 else 0)
+    worst = max(worst, lv)
+    parts.append(f"CUSUM {s:.1f}{'🔴' if lv == 2 else '🟡' if lv == 1 else '✅'}（>21 黃、>28 紅）")
+    icon = '🔴 明顯落後回測，請檢查' if worst == 2 else ('🟡 落後回測，持續觀察' if worst == 1 else '✅ 正常')
+    return (f"<br>📡 <b>{label}實盤監控：{icon}</b>｜" + '｜'.join(parts)
+            + ("<br><span style='color:#888'>（未滿 20 個交易日，只看 CUSUM）</span>" if len(nav) <= 20 else ''))
+
+
 PAPER3 = os.path.join(STATE, 'bplan_paper3.json')
 
 
@@ -539,6 +575,7 @@ def html_report(R):
             hold = '、'.join(f"{x}（{(y['last'] / y['entry'] - 1) * 100:+.1f}%）" for x, y in (sub.get('pos') or {}).items()) or '現金'
             s += (f"<br>　{k} 份（每月 {v[0]}／{v[1]} 日檢查{'，<b>今天是檢查日</b>' if dt_.get(k) else ''}）：{hold}"
                   + (f"｜下一交易日：買 {'、'.join(pe.get('buy') or []) or '－'}；賣 {'、'.join(pe.get('sell') or []) or '－'}" if pe and (pe.get('buy') or pe.get('sell')) else ''))
+        s += monitor_html(p3.get('hist'), 'TW_B3', 'B方案三份版')
         s += "<br><span style='color:#888'>三份各 1/3 資金、各自 5 檔（同一檔可重複）；持股比例套用到三份全部持股。回測 2010–2017 樣本外：年化約 22.7%、平均回撤約 −21%（單份 21.9%／−33%）</span></p>"
     s += '<h3>🔥 建議持股（B方案）</h3>' + tb(R['hot'])
     s += (f"<h3>⚡ 短線副策略（命中≥{U.SHORT_MIN}：明天收盤買、持有{U.SHORT_HOLD}個交易日後收盤賣）</h3>"
