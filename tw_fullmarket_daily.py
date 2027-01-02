@@ -418,6 +418,73 @@ def monitor_html(hist, key, label):
 
 
 PAPER3 = os.path.join(STATE, 'bplan_paper3.json')
+PICK_TRACK = os.path.join(STATE, 'pick_track.json')   # 2027-01-02 每日名單事後追蹤
+TRACK_H = (5, 10, 20)
+
+
+def _close_on(sid, d, token, cache):
+    if sid in cache:
+        return cache[sid]
+    try:
+        j = U.api_get({'dataset': 'TaiwanStockPrice', 'data_id': sid, 'start_date': d, 'end_date': d}, token)
+        v = [x for x in (j.get('data') or []) if x.get('close')]
+        cache[sid] = float(v[-1]['close']) if v else None
+    except Exception:  # noqa
+        cache[sid] = None
+    return cache[sid]
+
+
+def track_update(d, lists, token, pxs):
+    """2027-01-02 每日名單事後追蹤：每天把各方案選出的名單記下收盤價，之後第 5／10／20 個交易日記錄報酬與加權指數同期報酬。
+    lists＝{方案: [代號…]}；只追蹤「選出來的名單」本身，跟模擬淨值（實際照規則換股）分開看"""
+    st = json.load(open(PICK_TRACK, encoding='utf-8')) if os.path.exists(PICK_TRACK) else dict(last='', e=[])
+    if st['last'] >= d:
+        return st
+    cache = dict(pxs or {})
+    tx = _close_on('TAIEX', d, token, cache)
+    for e in st['e']:   # 1) 舊名單：交易日數 +1，到 5／10／20 日就記錄
+        if len(e['o']) == len(TRACK_H):
+            continue
+        e['a'] += 1
+        for h in TRACK_H:
+            if str(h) not in e['o'] and e['a'] >= h:
+                c = _close_on(e['s'], d, token, cache)
+                if c and e['p']:
+                    e['o'][str(h)] = [round((c / e['p'] - 1) * 100, 2), round((tx / e['b'] - 1) * 100, 2) if tx and e.get('b') else None]
+                elif e['a'] >= h + 5:
+                    e['o'][str(h)] = [None, None]   # 停牌等：放棄
+    for k, ids in lists.items():   # 2) 今天的名單
+        for sid in ids or []:
+            c = _close_on(str(sid), d, token, cache)
+            if c:
+                st['e'].append(dict(d=d, k=k, s=str(sid), p=c, b=tx, a=0, o={}))
+    st['e'] = st['e'][-8000:]
+    st['last'] = d
+    with open(PICK_TRACK, 'w', encoding='utf-8') as f:
+        json.dump(st, f, ensure_ascii=False, separators=(',', ':'))
+    return st
+
+
+def track_html(st, bench='加權指數'):
+    if not st or not st.get('e'):
+        return ''
+    rows = []
+    for k in dict.fromkeys(e['k'] for e in st['e']):
+        es = [e for e in st['e'] if e['k'] == k]
+        cells = []
+        for h in TRACK_H:
+            v = [e['o'][str(h)] for e in es if str(h) in e['o'] and e['o'][str(h)][0] is not None]
+            if v:
+                r = [x[0] for x in v]; ex = [x[0] - x[1] for x in v if x[1] is not None]
+                cells.append(f"{sum(r) / len(r):+.1f}%／勝率 {sum(1 for x in r if x > 0) / len(r):.0%}"
+                             + (f"／超額 {sum(ex) / len(ex):+.1f}%" if ex else '') + f"（{len(v)}筆）")
+            else:
+                cells.append('—')
+        n_open = sum(1 for e in es if len(e['o']) < len(TRACK_H))
+        rows.append(f"<tr><td>{k}</td><td>{len(set(e['d'] for e in es))} 天／{len(es)} 檔次（追蹤中 {n_open}）</td>" + ''.join(f'<td>{c}</td>' for c in cells) + '</tr>')
+    return ("<h3>📈 每日名單事後追蹤</h3><p style='color:#888'>每天選出的名單，之後第 5／10／20 個交易日的平均報酬、勝率、相對" + bench +
+            "的超額（不是模擬淨值：同一檔連續被選會重複計算）。用來檢查選股本身有沒有失效。</p>"
+            "<table border=1 cellspacing=0 cellpadding=3><tr><th>方案</th><th>樣本</th><th>5日</th><th>10日</th><th>20日</th></tr>" + ''.join(rows) + '</table>')
 
 
 def paper3_update(d, sig, token):
@@ -519,6 +586,8 @@ def build_report(cands, pool, K, token, d):
     _sig = safe(lambda: write_bplan(d, df, ha, R), None, 'B方案下單訊號檔')   # 2026-12-16 給永豐 Shioaji 下單工具用
     R['paper'] = safe(lambda: paper_update(d, _sig, token), None, 'B方案模擬淨值') if _sig else None   # 2026-12-27
     R['paper3'] = safe(lambda: paper3_update(d, _sig, token), None, 'B方案三份版模擬淨值') if _sig else None   # 2026-12-30
+    R['track'] = safe(lambda: track_update(d, {'🔥B方案建議持股': [str(x) for x in hp['股票']] if n else [],
+                                              '⚡短線（命中≥10）': R.get('short_ids') or []}, token, (_sig or {}).get('price')), None, '每日名單追蹤')   # 2027-01-02
     if n:
         names = '、'.join(f"{r['股票']} {r['名稱']}（命中{U._hitn(r.get('S+W命中數'))}）" for _, r in hp.iterrows())
         R['head'] = f'🔥 {n} 檔，每檔 {w:g}%，現金 {100 - n * w:.0f}%'
@@ -579,6 +648,7 @@ def html_report(R):
         s += monitor_html(p3.get('hist'), 'TW_B3', 'B方案三份版')
         s += "<br><span style='color:#888'>三份各 1/3 資金、各自 5 檔（同一檔可重複）；持股比例套用到三份全部持股。回測 2010–2017 樣本外（檢查日 5/20、2/17、14/29＋近5日平均續抱）：年化約 33%、最大回撤約 −22%（舊單份規則 21.9%／−33%）</span></p>"
     s += '<h3>🔥 建議持股（B方案）</h3>' + tb(R['hot'])
+    s += track_html(R.get('track'))   # 2027-01-02
     s += (f"<h3>⚡ 短線副策略（命中≥{U.SHORT_MIN}：明天收盤買、持有{U.SHORT_HOLD}個交易日後收盤賣）</h3>"
           f"<p style='color:#888'>建議資金：B方案 50%、短線 50%；短線資金分 {U.SHORT_SLOTS} 份，每天用 1 份平分買下表（最多 {U.SHORT_N} 檔），沒有就那份放現金；"
           "同一檔若已在 B方案持股也照買（兩邊分開計）。回測 2017～2026（15種檢查日平均）：B方案50%＋短線50% 年化約 66%／回撤約 −27%（B方案單獨 74%／−40%）；2015～2017 樣本外約 10%／−22%</p>") + tb(R.get('short'))
